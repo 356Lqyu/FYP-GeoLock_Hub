@@ -589,7 +589,21 @@ void main() {
 
       // 2. Candidate card and server-clock deadline.
       expect(find.byKey(const Key('generated-route-card')), findsOneWidget);
-      expect(find.text('Generated route — not started'), findsOneWidget);
+      final summary = find.byKey(const Key('generated-route-card'));
+      Finder summaryText(String value) =>
+          find.descendant(of: summary, matching: find.text(value));
+      expect(summaryText('Proposed'), findsOneWidget);
+      expect(summaryText('Pickup stops'), findsOneWidget);
+      expect(summaryText('2'), findsOneWidget);
+      expect(summaryText('9.00 km'), findsOneWidget);
+      expect(summaryText('40.00 min'), findsOneWidget);
+      expect(summaryText('Proposed route'), findsNothing);
+      final viewDetails = summaryText('View Route Details');
+      await tester.tap(viewDetails);
+      await tester.pumpAndSettle();
+      expect(summaryText('Proposed route'), findsOneWidget);
+      await tester.tap(viewDetails);
+      await tester.pumpAndSettle();
       final validity = tester.widget<Text>(
         find.byKey(const Key('generated-route-validity')),
       );

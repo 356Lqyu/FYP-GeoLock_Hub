@@ -8,10 +8,52 @@
 /// only: nothing here changes data, permissions or actions.
 library;
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import '../hub_admin/hub_widgets.dart' show HubColors;
 import '../routing/reconciliation_status.dart';
+
+void logNgoReadFailure(String operation, Object error) {
+  if (kDebugMode) {
+    debugPrint('[GeoLock NGO] $operation failed (${error.runtimeType})');
+  }
+}
+
+class GeoLoadErrorState extends StatelessWidget {
+  const GeoLoadErrorState({
+    super.key,
+    required this.title,
+    required this.onRetry,
+  });
+
+  final String title;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            title,
+            style: geoTitleStyle(context),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Check your connection and try again.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(onPressed: onRetry, child: const Text('Retry')),
+        ],
+      ),
+    ),
+  );
+}
 
 // The Material 3 ChoiceChip shape used by the Hub Listings filters.
 const geoFilterChipShape = RoundedRectangleBorder(

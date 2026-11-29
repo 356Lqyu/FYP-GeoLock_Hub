@@ -379,14 +379,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('No eligible claimed pickup tasks'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining(
-          'Existing pickups are assigned to your route below',
+        find.text(
+          'No pickups available for a new route. Check your existing routes below.',
         ),
-        existing && !failed ? findsOneWidget : findsNothing,
+        findsOneWidget,
       );
       expect(
         find.text('Reserved'),

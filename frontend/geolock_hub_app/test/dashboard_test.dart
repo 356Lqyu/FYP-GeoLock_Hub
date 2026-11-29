@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -487,6 +488,62 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets('NGO dashboard hides offline details and retries', (
+      tester,
+    ) async {
+      var offline = true;
+      await pumpNarrow(
+        tester,
+        Scaffold(
+          body: NgoHomePage(
+            listingsLoader: () async {
+              if (offline) {
+                throw const SocketException('Fake private backend host');
+              }
+              return [direct];
+            },
+            claimsLoader: () async => [],
+            ngoNameLoader: () async => 'Test NGO',
+            routingLoader: () async => !offline,
+          ),
+        ),
+      );
+      expect(find.text('Unable to load your dashboard.'), findsOneWidget);
+      expect(find.text('Check your connection and try again.'), findsOneWidget);
+      expect(find.text('Claiming is unavailable'), findsOneWidget);
+      expect(find.text('Unable to load recommendations.'), findsOneWidget);
+      expect(find.textContaining('Fake private backend host'), findsNothing);
+      offline = false;
+      await tester.tap(find.text('Retry').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Unable to load your dashboard.'), findsNothing);
+      expect(find.text('Rice bags'), findsOneWidget);
+    });
+
+    testWidgets('Eligible Listings distinguishes failure, retry and empty', (
+      tester,
+    ) async {
+      var fail = true;
+      await pumpNarrow(
+        tester,
+        EligibleListingsPage(
+          listingsLoader: () async => fail ? 'Invalid response' : [],
+          routingLoader: () async => true,
+        ),
+      );
+      const empty =
+          'No eligible listings with a validated road node are available.';
+      expect(find.text('Unable to load listings'), findsOneWidget);
+      expect(find.text('Check your connection and try again.'), findsOneWidget);
+      expect(find.textContaining('Invalid listing response'), findsNothing);
+      expect(find.text(empty), findsNothing);
+      fail = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unable to load listings'), findsNothing);
+      expect(find.text(empty), findsOneWidget);
+    });
 
     testWidgets(
       'eligible page shows one explanation and retains claim warnings',

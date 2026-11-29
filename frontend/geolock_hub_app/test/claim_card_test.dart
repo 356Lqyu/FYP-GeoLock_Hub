@@ -394,7 +394,10 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.textContaining('Claim history unavailable'), findsOneWidget);
+      expect(find.text('Unable to load claims'), findsOneWidget);
+      expect(find.text('Check your connection and try again.'), findsOneWidget);
+      expect(find.text('No claims yet.'), findsNothing);
+      expect(find.text('Retry'), findsOneWidget);
       expect(find.text('Owned claim'), findsNothing);
       offline = false;
       await tester.tap(find.text('Retry'));

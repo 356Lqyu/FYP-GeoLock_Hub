@@ -868,10 +868,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Claimed donation'), findsNothing);
-      expect(
-        find.text('Routing eligibility could not be confirmed'),
-        findsOneWidget,
-      );
+      expect(find.text('Unable to load pickup routes.'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.byKey(const Key('generate-route')),
         160,

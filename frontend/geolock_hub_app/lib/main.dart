@@ -294,9 +294,7 @@ class _SessionRouterState extends State<SessionRouter> {
     }
     if (role == 'HUB_ADMIN' && _profile?['hub_setup_required'] == true) {
       return HubRegistrationPage(
-        draft: widget.profileLoader == null
-            ? HubService.signUpHubDraft
-            : null,
+        draft: widget.profileLoader == null ? HubService.signUpHubDraft : null,
         onRegistered: _resolve,
       );
     }
@@ -327,10 +325,27 @@ class _NgoEligibilityUpdatingPage extends StatefulWidget {
 class _NgoEligibilityUpdatingPageState
     extends State<_NgoEligibilityUpdatingPage> {
   late String _status = widget.status;
+  static const pendingText =
+      'Your location was saved. We’re updating listing eligibility now.';
+  static const pendingDetailText =
+      'This usually takes a minute. We check automatically every few seconds; '
+      'tap Check status to check now.';
+  static const stillUpdatingText = 'Still updating. Please try again shortly.';
+  static const failedText =
+      'Your location was saved, but listing eligibility could not be '
+      'updated. Donation discovery opens once the update succeeds.';
+
   String? _error;
   bool _checking = false;
   bool _retrying = false;
   Timer? _timer;
+
+  /// The donor tapped Check status and is waiting for its result.
+  bool _manualCheck = false;
+
+  /// Feedback for the last manual check (e.g. still updating).
+  String? _feedback;
+  DateTime? _lastChecked;
 
   @override
   void initState() {
@@ -344,6 +359,17 @@ class _NgoEligibilityUpdatingPageState
     super.dispose();
   }
 
+  /// Manual Check status: shows Checking… at once, even while an automatic
+  /// check is already running, and reports its result.
+  void _checkNow() {
+    if (_manualCheck) return;
+    setState(() {
+      _manualCheck = true;
+      _feedback = null;
+    });
+    _checkStatus();
+  }
+
   Future<void> _checkStatus() async {
     if (_checking) return;
     _checking = true;
@@ -353,6 +379,11 @@ class _NgoEligibilityUpdatingPageState
       setState(() {
         _status = status;
         _error = null;
+        _lastChecked = DateTime.now();
+        if (_manualCheck && (status == 'PENDING' || status == 'PROCESSING')) {
+          _feedback = stillUpdatingText;
+        }
+        _manualCheck = false;
       });
       if (status == 'READY') {
         _timer?.cancel();
@@ -366,11 +397,21 @@ class _NgoEligibilityUpdatingPageState
         _timer?.cancel();
       }
     } catch (error) {
-      if (mounted) setState(() => _error = AuthController.message(error));
+      if (mounted) {
+        setState(() {
+          _error = AuthController.message(error);
+          _manualCheck = false;
+        });
+      }
     } finally {
       _checking = false;
     }
   }
+
+  String _clock(DateTime time) =>
+      '${time.hour.toString().padLeft(2, '0')}:'
+      '${time.minute.toString().padLeft(2, '0')}:'
+      '${time.second.toString().padLeft(2, '0')}';
 
   Future<void> _retry() async {
     if (_retrying) return;
@@ -390,10 +431,12 @@ class _NgoEligibilityUpdatingPageState
   @override
   Widget build(BuildContext context) {
     final failed = _status == 'FAILED';
+    final theme = Theme.of(context);
+    final lastChecked = _lastChecked;
     return Scaffold(
       body: SafeArea(
         child: Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(28),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -402,7 +445,7 @@ class _NgoEligibilityUpdatingPageState
                   failed ? Icons.sync_problem_outlined : Icons.route_outlined,
                   size: 46,
                   color: failed
-                      ? Theme.of(context).colorScheme.error
+                      ? theme.colorScheme.error
                       : const Color(0xff2f806c),
                 ),
                 const SizedBox(height: 14),
@@ -411,22 +454,25 @@ class _NgoEligibilityUpdatingPageState
                       ? 'Eligibility update needs attention'
                       : 'Eligibility updating',
                   textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.headlineSmall,
+                  style: theme.textTheme.headlineSmall,
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  failed
-                      ? 'Your location was validated and saved, but road-distance eligibility could not be refreshed. Discovery remains unavailable until the refresh succeeds.'
-                      : 'Your location was validated and saved. The server is calculating directed road distances. Donation discovery will open when the update is complete.',
+                  failed ? failedText : pendingText,
                   textAlign: TextAlign.center,
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 10),
-                  Text(_error!, textAlign: TextAlign.center),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
                 ],
                 const SizedBox(height: 18),
                 if (!failed && _error == null)
                   const CircularProgressIndicator(),
+                const SizedBox(height: 18),
                 if (failed)
                   FilledButton.icon(
                     onPressed: _retrying ? null : _retry,
@@ -435,11 +481,34 @@ class _NgoEligibilityUpdatingPageState
                       _retrying ? 'Retrying…' : 'Retry eligibility update',
                     ),
                   )
-                else
-                  OutlinedButton(
-                    onPressed: _checking ? null : _checkStatus,
-                    child: const Text('Check status'),
+                else ...[
+                  OutlinedButton.icon(
+                    onPressed: _manualCheck ? null : _checkNow,
+                    icon: _manualCheck
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                    label: Text(_manualCheck ? 'Checking…' : 'Check status'),
                   ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _feedback ?? pendingDetailText,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  if (lastChecked != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Last checked ${_clock(lastChecked)}',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                ],
+                const SizedBox(height: 8),
                 TextButton(
                   onPressed: () => signOutAndReset(context),
                   child: const Text('Sign out'),
@@ -505,62 +574,88 @@ class _NgoLocationOnboardingPageState
     }
   }
 
+  static const introText =
+      'Choose your NGO operating location. We’ll validate it before saving.';
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          const Icon(
-            Icons.location_on_outlined,
-            size: 42,
-            color: Color(0xff2f806c),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Set up your NGO location',
-            style: Theme.of(context).textTheme.headlineSmall,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Choose your operating address after login. \n Road access is previewed using the approved network, then PostgreSQL validates and saves the trusted road node.',
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 18),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _chooseLocation,
-            icon: const Icon(Icons.map_outlined),
-            label: Text(
-              _location == null
-                  ? 'Choose operating location'
-                  : 'Change location',
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: constraints.maxHeight > 48
+                  ? constraints.maxHeight - 48
+                  : 0,
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Icon(
+                      Icons.location_on_outlined,
+                      size: 48,
+                      color: Color(0xff2f806c),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Set up your NGO location',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(introText, textAlign: TextAlign.center),
+                    const SizedBox(height: 24),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _chooseLocation,
+                      icon: const Icon(Icons.map_outlined),
+                      label: Text(
+                        _location == null
+                            ? 'Choose operating location'
+                            : 'Change location',
+                      ),
+                    ),
+                    if (_location != null) ...[
+                      const SizedBox(height: 8),
+                      Text(_location!.address, textAlign: TextAlign.center),
+                    ],
+                    if (_error != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        _error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      onPressed: _location == null || _busy
+                          ? null
+                          : _saveLocation,
+                      child: _busy
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('Validate and continue'),
+                    ),
+                    const SizedBox(height: 4),
+                    TextButton(
+                      onPressed: () => signOutAndReset(context),
+                      child: const Text('Sign out'),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          if (_location != null) ...[
-            const SizedBox(height: 8),
-            Text(_location!.address, textAlign: TextAlign.center),
-          ],
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-              textAlign: TextAlign.center,
-            ),
-          ],
-          const SizedBox(height: 14),
-          FilledButton(
-            onPressed: _location == null || _busy ? null : _saveLocation,
-            child: _busy
-                ? const CircularProgressIndicator()
-                : const Text('Validate and continue'),
-          ),
-          TextButton(
-            onPressed: () => signOutAndReset(context),
-            child: const Text('Sign out'),
-          ),
-        ],
+        ),
       ),
     ),
   );

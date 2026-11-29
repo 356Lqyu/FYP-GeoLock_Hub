@@ -269,7 +269,7 @@ void main() {
     await t.pumpAndSettle();
     expect(enabled(t), isFalse);
     expect(h.reads, 2);
-    expect(find.textContaining('Unavailable for your account'), findsOneWidget);
+    expect(find.text('Unavailable to claim'), findsOneWidget);
     expect((await SharedPreferences.getInstance()).getString(key), isNull);
   });
 

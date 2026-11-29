@@ -158,27 +158,17 @@ void main() {
       );
     });
 
-    test('notes give the general rule, never an exact reason', () {
+    test('pickup hours use the claim source type', () {
       final [household, hub] = otherClaimedPickups(
         overview: overview([]),
-        claims: [card('h'), card('b', source: 'HUB_BATCH')],
+        claims: [
+          card('h'),
+          card('b', source: 'HUB_BATCH'),
+        ],
         routeDetails: const [],
       );
-      expect(
-        otherClaimedPickupNote(household),
-        contains('between 09:00 and 18:00 MYT'),
-      );
-      expect(
-        otherClaimedPickupNote(hub),
-        contains("within the hub's operating hours"),
-      );
-      for (final note in [
-        otherClaimedPickupNote(household),
-        otherClaimedPickupNote(hub),
-      ]) {
-        expect(note, contains('four hours ahead'));
-        expect(note, contains('the exact reason is not shown here'));
-      }
+      expect(otherClaimedPickupHours(household), '09:00–18:00 MYT');
+      expect(otherClaimedPickupHours(hub), 'Hub operating hours');
     });
   });
 
@@ -201,29 +191,27 @@ void main() {
       final backend = Backend(cards: [card('c1')]);
       await open(tester, backend);
       expect(find.text('Not currently plannable'), findsOneWidget);
-      final tile = find.byKey(const Key('other-claim-c1'));
-      expect(tile, findsOneWidget);
-      expect(tester.widget<ListTile>(tile).onTap, isNull);
-      expect(find.text('Household rice'), findsOneWidget);
-      expect(find.textContaining('Household pickup · 12 kg'), findsOneWidget);
-      expect(find.textContaining('Claim ACTIVE · Task CONFIRMED'), findsOneWidget);
-      expect(
-        find.textContaining('Lease expires 29 Nov 2026, 09:37 MYT'),
-        findsOneWidget,
-      );
-      expect(find.textContaining('between 09:00 and 18:00 MYT'), findsOneWidget);
-      expect(
-        find.textContaining('listed under Not currently plannable'),
-        findsOneWidget,
-      );
+      final pickup = find.byKey(const Key('other-claim-c1'));
+      expect(pickup, findsOneWidget);
+      Finder field(String value) =>
+          find.descendant(of: pickup, matching: find.text(value));
+      for (final value in [
+        'Household rice',
+        '12 kg',
+        'Household pickup',
+        'Active',
+        'Confirmed',
+        'Lease expires',
+        '29 Nov 2026, 09:37 MYT',
+        'Pickup hours',
+        '09:00–18:00 MYT',
+      ]) {
+        expect(field(value), findsOneWidget);
+      }
       // The only checkbox is the vehicle; pickups are never individually selectable.
       expect(find.byType(CheckboxListTile), findsOneWidget);
       await selectVan(tester);
       expect(generate(tester), isNull);
-      expect(
-        find.textContaining('no claimed pickup is currently eligible'),
-        findsOneWidget,
-      );
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -243,35 +231,25 @@ void main() {
     expect(find.text('Community Hub Batch'), findsOneWidget);
     expect(find.byKey(const Key('other-claim-c0')), findsNothing);
     expect(find.byKey(const Key('other-claim-c1')), findsOneWidget);
-    expect(
-      find.textContaining("within the hub's operating hours"),
-      findsOneWidget,
-    );
-    expect(find.textContaining('listed under Not currently plannable'), findsNothing);
+    expect(find.text('Hub operating hours'), findsOneWidget);
     await selectVan(tester);
     expect(generate(tester), isNotNull);
-    expect(
-      find.textContaining('no claimed pickup is currently eligible'),
-      findsNothing,
-    );
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('empty lists keep the existing empty message', (tester) async {
+  testWidgets('successful empty read shows the new-route empty state', (
+    tester,
+  ) async {
     await open(tester, Backend());
     expect(
-      find.textContaining(
-        'No eligible claimed pickup tasks are available for a new route. Review claim',
+      find.text(
+        'No pickups available for a new route. Check your existing routes below.',
       ),
       findsOneWidget,
     );
     expect(find.text('Not currently plannable'), findsNothing);
     await selectVan(tester);
     expect(generate(tester), isNull);
-    expect(
-      find.textContaining('no claimed pickup is currently eligible'),
-      findsOneWidget,
-    );
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -321,11 +299,9 @@ void main() {
   ) async {
     final backend = Backend(cards: [card('c1')])..failOverview = true;
     await open(tester, backend);
-    expect(
-      find.text('Routing eligibility could not be confirmed'),
-      findsOneWidget,
-    );
+    expect(find.text('Unable to load pickup routes.'), findsOneWidget);
     expect(find.text('Household rice'), findsNothing);
+    expect(find.textContaining('No pickups available'), findsNothing);
     expect(find.text('Not currently plannable'), findsNothing);
     expect(generate(tester), isNull);
     await tester.pumpWidget(const SizedBox());

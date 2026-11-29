@@ -261,6 +261,7 @@ void main() {
                   'title': 'Pantry donation',
                   'total_weight_kg': 12,
                   'donation_status': 'AVAILABLE',
+                  'donation_description': 'A mix of pantry supplies.',
                   'primary_image_path': images.isEmpty ? null : images.first,
                 },
               ],
@@ -283,13 +284,45 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final overview = find.byKey(const Key('ngo-donation-overview'));
+      expect(overview, findsOneWidget);
+      expect(find.text('Pantry donation'), findsOneWidget);
+      expect(find.text('Total weight'), findsOneWidget);
+      expect(find.text('12 kg'), findsOneWidget);
+      expect(find.text('A mix of pantry supplies.'), findsOneWidget);
+      expect(find.textContaining('Routing:'), findsNothing);
+      expect(find.textContaining('A listing appears only'), findsNothing);
+      expect(
+        tester.getBottomLeft(overview).dy,
+        lessThan(tester.getTopLeft(find.text('Items (2)')).dy),
+      );
       expect(find.text('Items (2)'), findsOneWidget);
       expect(find.text('Rice'), findsOneWidget);
       expect(find.text('Notebooks'), findsOneWidget);
-      expect(
-        find.text('Household Essentials · Qty 2 · Good condition'),
-        findsOneWidget,
+      // Each item shows labelled fields instead of one "·"-joined line.
+      final notebooks = find.byKey(
+        const ValueKey('donation-item-donation-a-item-2'),
       );
+      expect(notebooks, findsOneWidget);
+      for (final text in [
+        'Notebooks',
+        'Category',
+        'Household Essentials',
+        'Quantity',
+        '2',
+        'Condition',
+        'Good',
+        'Unit weight',
+        '1.5 kg',
+      ]) {
+        expect(
+          find.descendant(of: notebooks, matching: find.text(text)),
+          findsOneWidget,
+          reason: text,
+        );
+      }
+      expect(find.textContaining('· Qty'), findsNothing);
+      expect(find.text('Category'), findsNWidgets(2));
       expect(itemPhotoThumbnails, findsOneWidget);
       expect(find.byType(DonationPhotoCarousel), findsNothing);
     });
