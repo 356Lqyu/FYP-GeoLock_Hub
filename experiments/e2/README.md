@@ -8,7 +8,7 @@ E2 asks whether two NGOs can claim the same donation at once and whether another
 | Baseline 2 — Protected Claim without Lease Recovery | Checks and saves the claim as one protected database operation. Expired claims are left in place. |
 | Proposed — Protected Claim with Lease Recovery | Uses the same protected claim and releases eligible expired claims so another NGO can take over. |
 
-Each method uses the same 150 contention trials. Both protected methods also use the same 100 expired leases and 25 active leases. See the [experiment plan](EXPERIMENT_PLAN.md) for the workload and measures.
+Each method uses the same 150 contention trials, with 50 trials each at 2, 5, and 10 concurrent requests. Both protected methods also use the same 100 expired leases and 25 active leases. See the [experiment plan](EXPERIMENT_PLAN.md) for the workload and measures.
 
 ## Choose how to run E2
 
@@ -56,7 +56,7 @@ Expect `No broken requirements found.` The packages are Psycopg (database access
 
 **Option A — recommended.** The published E2 run used Supabase PostgreSQL 17.11. This option needs a browser, network access, and a Supabase account. Psycopg connects from Python, so a local PostgreSQL installation is unnecessary.
 
-**1. Create a fresh Supabase project for E2 only.** Use an account with permission to create a project, manage its database settings, and run SQL as the project’s `postgres` role. Use a disposable project with no application users, data, or integrations. Keep the database password in your password manager. Verify that the project uses PostgreSQL major version **17**. Stop if your disposable project is on another major version.
+**1. Create a fresh Supabase project for E2 only.** In the Supabase dashboard, choose **New project**, select the approved organization, and enter the approved project name, region and a unique generated database password. Use a disposable project with no application users, data, or integrations. Turn off the Data API in the creation options or in the project's Data API integration settings. Keep the database password in your password manager. Verify the generated project reference before applying settings or SQL. Check that the project uses PostgreSQL major version **17**. Stop if your disposable project is on another major version. [Supabase Data API settings](https://supabase.com/docs/guides/api/securing-your-api#disable-the-data-api)
 
 **2. Enable extensions and SSL.** In the project's database settings, confirm that `pgcrypto` is enabled and enable `postgis` in the `extensions` schema. Under **Database Settings → SSL Configuration**, enable SSL enforcement and download the CA certificate. Keep the CA file in a stable location on your computer. The runner uses it to check both the identity of the server and the connection encryption. [Supabase extensions](https://supabase.com/docs/guides/database/extensions) · [Supabase SSL settings](https://supabase.com/docs/guides/platform/ssl-enforcement)
 
@@ -71,6 +71,8 @@ $caFile = Read-Host 'Full path to the downloaded CA file, without quotes'
 ~~~
 
 Type the exact authorization phrase displayed. Enrollment makes no database connection. It reports `Wrote password-free enrollment` and prints SQL for a target marker. The enrollment is saved as `%LOCALAPPDATA%\GeoLockHub\E2\hosted.json`. An existing enrollment is refused rather than overwritten.
+
+When moving to a new project, retain the previous password-free enrollment under a dated filename outside the E2 configuration directory before registering the new reference. Verify the new reference against the dashboard before every hosted command.
 
 **4. Store the database password locally.** Open your per-user password file. The runner reads this file when connecting. Enter the password in the editor rather than in a shell command.
 
@@ -91,19 +93,29 @@ Add one line using your own values in the following format. Place it above any m
 **6. Check the target with a read-only preflight.** This connects with `verify-full` TLS and checks the PostgreSQL major version, exact project marker, extensions, managed Auth role and session behavior, reset inventory, and benchmark hashes. It does not create fixtures, rebuild the database, or write a result directory. Passing preflight does not exercise pool capacity at peak load or prove that every fixture insert, fixture delete, schema rebuild, and workload call will succeed.
 
 ~~~powershell
-.\experiments\e2\run.ps1 -Hosted -PreflightOnly
+.\experiments\e2\run.ps1 -Hosted -PreflightOnly -ConfirmProject $projectRef
 ~~~
 
 Look for `Verified E2 target`, `Reset inventory`, and `Read-only preflight passed`. Compare the project reference to the disposable project in the dashboard. Require `marker_verified: true`, `tls: verify-full`, and an approved inventory with zero external dependencies. If preflight fails, check the Session Pooler hostname and port, CA path, password-file entry, and marker. Clear any target overrides reported by the runner, including a set `PGPASSWORD`. Stop if identity or inventory differs from what you expect.
 
-**7. Run all three methods.** This rebuilds the selected experiment objects three times. Use it only after preflight passes for your own isolated project.
+**7. Verify the setup with a smoke test.** For the approval-gated rerun, stop after read-only preflight and use the approved smoke-test procedure below. The existing `-Method` options execute all cases for the selected method.
+
+**8. Run all three methods.** This rebuilds the selected experiment objects three times. Proceed after reviewing and approving the preflight and smoke-test results for the isolated project.
 
 ~~~powershell
 $projectRef = Read-Host 'Enrolled E2-only Supabase project reference'
 .\experiments\e2\run.ps1 -Hosted -ConfirmProject $projectRef
 ~~~
 
-A completed run prints `E2 complete:` with the result folder and run ID. If execution fails after preflight, keep the terminal output. Partial files may remain in `.latest.pending/` until the next full run or offline recovery. For connection timeouts during contention, check Session Pooler capacity and logs. For fixture or reset errors, check the reported SQL error and the disposable project's Auth and object inventory. Keep the guards in place. Follow [Find and verify the results](#find-and-verify-the-results) to check the new run.
+A completed hosted run prints `E2 candidate complete:` with its result folder and run ID. Each hosted run writes to a fresh `results/candidate-<run-id>/` directory. Failed runs retain their partial files there. For connection timeouts during contention, check Session Pooler capacity and logs. For fixture or reset errors, check the reported SQL error and the disposable project's Auth and object inventory. Keep the guards in place. Follow [Find and verify the results](#find-and-verify-the-results) to check the new run.
+
+### Hosted SQL and fixture verification
+
+Use the hosted marker SQL printed by registration. The files `00_local_auth_compat.sql` and `00_provision_e2_target_marker.sql` are for the self-managed PostgreSQL setup. The hosted runner uses Supabase's existing `auth.users`, `auth.uid()`, `auth.role()`, and managed roles. Its `postgres` session needs database and public schema CREATE rights and SELECT, INSERT, and DELETE on `auth.users` for benchmark fixtures. It verifies that `authenticated` and `service_role` can be selected and retain their simulated JWT context across pooler transactions. The experiment accesses those roles through SQL and requires only the database password.
+
+The guarded runner applies `04_reset_e2_objects.sql`, `01_geolock_v3_schema.sql`, `02_app_claim_layer.sql`, and `03_non_atomic_baseline.sql`, in that order. It then loads available directed road distances into `e2_bench.road_km` using COPY. The reset uses both the verified target marker and the frozen account list. Use the committed `02_app_claim_layer.sql`. Its builder and captured exports are historical provenance. The routing and resolution schemas in that SQL contain fixture stubs. Operational schemas, workers, migrations and datasets belong outside this project.
+
+For Stage C, prepare and review a smoke-only driver that uses the existing hosted identity check, run lock, guarded reset, fixture builders and method calls. Start with read-only preflight. After the guarded build, verify the relation and function inventory, claim and lease constraints, trigger and index definitions, routine bodies and owner, and effective grants. Check `authenticated` access to claim RPCs, `service_role` access to recovery, baseline schema usage and execution grants, and fixture table and Auth access. Verify fixture identities, the loaded road matrix, and the frozen input hashes. Run a two-request case per method, an expired and an active lease case per protected method, and a proposed-method replay, stale-holder and eligibility check. Compare responses with stored ownership and leases. Use unique disposable fixture instances and keep the smoke evidence outside the full-run output. Probe the 12-session limit before the complete experiment. Report the checks and stop for full-run approval.
 
 ## Local PostgreSQL on Windows
 
@@ -241,7 +253,7 @@ If the runner reports a missing or invalid config, follow the [Supabase enrollme
 
 ## Result files
 
-Open `experiments/e2/experiment_result/results/latest/comparison/summary.md` after a full run. Local and hosted runs publish to the same `latest/` folder. The root manifest records the mode and a new run ID, which also appears in each method manifest.
+Open `comparison/summary.md` inside the result directory printed after the full run. Hosted runs write review candidates. The local full-run publication workflow uses `latest/`. The root manifest records the mode and a new run ID, which also appears in each method manifest.
 
 | File | What it tells you |
 | --- | --- |
@@ -253,9 +265,9 @@ Open `experiments/e2/experiment_result/results/latest/comparison/summary.md` aft
 
 Start with duplicate ownership and expired-lease recovery. A conflict is the expected answer for a losing request. Figure 2 shows the median of trial medians. Pooled P95 answers a separate question about the slower end of all recorded requests.
 
-For the research paper, use the [verified results in `latest/`](#find-and-verify-the-results) and record the run ID from its manifest.
+The original hosted evidence in `latest/` is run `0a6773e88bcc4fefa2b5dfdbd2c1b7b7`. Record the run ID from the manifest whenever citing results in the report or viva.
 
-The runner writes to a fixed staging directory and validates the evidence before publication. If execution or validation fails, the previous result remains active. During replacement, `latest/` may be briefly absent while the previous result is held in `.latest.previous/`. If interrupted in that window, run the following offline command from the repository root. It restores the previous result if necessary and clears pending output. Copy any partial diagnostics you want to inspect before recovery. The next full run also performs this recovery automatically. Review a recovery error before proceeding.
+The local runner writes to a fixed staging directory and validates the evidence before publication. If execution or validation fails, the previous result remains active. During replacement, `latest/` may be briefly absent while the previous result is held in `.latest.previous/`. If interrupted in that window, run the following offline command from the repository root. It restores the previous result if necessary and clears pending output. Copy any partial diagnostics you want to inspect before recovery. The next local full run also performs this recovery automatically. Review a recovery error before proceeding.
 
 ~~~powershell
 & .\.venv-e2\Scripts\python.exe -B experiments/e2/run_e2.py --recover-results
@@ -266,6 +278,15 @@ Each output slot uses one pending directory and one temporary backup. Keep any p
 ## Find and verify the results
 
 **1. Check the evidence for the latest run.** The verifier checks the complete output inventory, run ID, and frozen input hashes offline. The next commands show the root manifest and open the comparison summary. The runner checks the three method manifests, recorded source hashes, and workload coverage before publication.
+
+For a hosted candidate, verify the run ID printed at completion and open its comparison for review:
+
+~~~powershell
+$runId = Read-Host 'Hosted E2 candidate run ID'
+& .\.venv-e2\Scripts\python.exe -B experiments/e2/run_e2.py --verify-candidate $runId
+~~~
+
+For the currently published evidence:
 
 ~~~powershell
 & .\.venv-e2\Scripts\python.exe -B experiments/e2/run_e2.py --verify-latest

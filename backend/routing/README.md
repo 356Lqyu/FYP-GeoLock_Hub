@@ -153,7 +153,7 @@ Set Flutter to use the KLSEL Supabase project and point
 `GEOLOCK_ROUTING_API_URL` at the planner address reachable from the device.
 The planner uses port 8787, while port 8788 is for the validator. For profile
 setup, device connection and troubleshooting, see the
-[Windows routing guide](../../docs/LOCAL_ROUTING_WINDOWS.md).
+[root README, sections 3 and 4](../../README.md#4-routing-workers-planner-and-validator-windows).
 
 ## Testing
 

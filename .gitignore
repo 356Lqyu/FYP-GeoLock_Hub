@@ -37,3 +37,4 @@ __pycache__/
 /experiments/e2/experiment_result/results/.publication.lock
 /experiments/e2/experiment_result/results/.*.pending/
 /experiments/e2/experiment_result/results/.*.previous/
+/experiments/e2/experiment_result/results/candidate-*/

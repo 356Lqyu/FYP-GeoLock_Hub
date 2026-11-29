@@ -5,7 +5,7 @@ import json
 import unittest
 
 ROOT=Path(__file__).resolve().parents[3]
-HERE=ROOT/'docs/stage8/integration'
+HERE=ROOT/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/integration'
 
 
 class PackageTests(unittest.TestCase):

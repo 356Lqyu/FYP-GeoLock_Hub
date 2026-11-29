@@ -10,6 +10,20 @@ E4 gives three planners the same 100 scenarios and 500 admitted pickups. It comp
 
 The older routing diagnostic admitted 483 tasks because it applied a synthetic listing expiry. Current E4 ignores that benchmark-only field for post-claim planning and admits 500. Claim leases, ownership, task status, pickup windows, capacity, route limits, depot return, and directed road connectivity still apply. See the [experiment plan](EXPERIMENT_PLAN.md).
 
+## Official result
+
+The official active E4 result is run `ac0a37ac5be0479da31a52f8b4012294` (29 Nov 2026). Check it with `run_e4.py --verify-active`. All result files are in `baseline/`, `or_tools_route_optimiser/result/` and `experiment_result/`.
+
+Planning time per snapshot:
+
+| Method | Median | Maximum |
+| --- | --- | --- |
+| OR-Tools CP-SAT (proposed) | 41.1 ms | 1087.6 ms |
+| Nearest-Next | 1.75 ms | 5.0 ms |
+| FCFS | 1.6 ms | 5.5 ms |
+
+Planning times vary slightly between runs. Task counts, coverage, distances and every route plan do not: earlier runs produced identical route plans and are kept only in Git history.
+
 ## How to run
 
 **1. Set up Python.** Install Windows x64 CPython **3.13.9**, then run these commands from the repository root in PowerShell. Dependency installation normally needs internet access.

@@ -9,7 +9,14 @@ import uuid
 import psycopg
 
 
-BLOCKED_PROJECTS = {'rcgyuwiidqvrgbxswhqj', 'mffccmlimmbrgasgfnnq'}
+BLOCKED_PROJECTS = {
+    'rcgyuwiidqvrgbxswhqj',  # OLD DEV
+    'ppwmdsyoesvhgmqiaoxa',  # NEW KLSEL
+    'mffccmlimmbrgasgfnnq',  # Previously excluded Flutter project
+    'qvjxanyyidndqgyxewvv',  # Legacy baseline database
+    'xigdlbnmlfszklujlbnq',  # Historical E2 sync archive database
+    'spkmclekqzysnwoxfxrx',  # Original hosted E2 evidence database
+}
 POOLER_HOST = re.compile(r'aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com')
 RUN_LOCK = (1195724620, 2)
 AUTH_PROBE_ACTOR = '7a315913-d192-4e63-b591-77d24e19f287'
@@ -36,7 +43,7 @@ class HostedTarget:
         if not all(isinstance(value, str) for value in (project, host, marker, ca)):
             raise SystemExit('Hosted E2 enrollment fields must be strings.')
         if not re.fullmatch(r'[a-z0-9]{20}', project) or project in BLOCKED_PROJECTS:
-            raise SystemExit('Hosted E2 requires a dedicated project reference; known Flutter projects are refused.')
+            raise SystemExit('Hosted E2 requires a fresh dedicated project reference; known prior projects are refused.')
         if not POOLER_HOST.fullmatch(host):
             raise SystemExit('Use the Supabase Session Pooler hostname from the dashboard Connect dialog.')
         if not re.fullmatch(r'[0-9a-f]{32}', marker):

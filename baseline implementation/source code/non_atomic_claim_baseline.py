@@ -36,7 +36,6 @@ GEOFENCE_KM = 20.0
 LEASE_MINUTES = 360
 TRANSIENT = (psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure)
 MAX_TRANSIENT_RETRIES = 1
-DEFAULT_DSN = 'postgresql://postgres.qvjxanyyidndqgyxewvv:GeolockHub112026@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres'
 
 # Unsafe claim used only by this baseline. Kept in its own schema so the GeoLock tables
 # (postgresql/01_...sql) are not changed; claims go to e2_baseline.naive_claims, which has
@@ -372,7 +371,7 @@ def median(values):
 
 def resolve_dsn(dsn):
     global DB_LABEL
-    dsn = dsn or os.environ.get('GEOLOCK_BASELINE_DSN') or DEFAULT_DSN
+    dsn = dsn or os.environ.get('GEOLOCK_BASELINE_DSN')
     if not dsn:
         raise SystemExit('Give the baseline database with --dsn "postgresql://..." or set GEOLOCK_BASELINE_DSN.')
     host = conninfo_to_dict(dsn).get('host', 'localhost')
@@ -497,7 +496,7 @@ def write_run_info(path, rows):
 def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--dsn', help='Baseline database (default: GEOLOCK_BASELINE_DSN, else the Supabase baseline project)')
+    parser.add_argument('--dsn', help='Baseline database (defaults to GEOLOCK_BASELINE_DSN)')
     parser.add_argument('--dataset-dir', type=Path, default=root / 'benchmark dataset' / 'dataset')
     parser.add_argument('--output-dir', type=Path, default=root / 'baseline implementation' / 'result' / FOLDER)
     parser.add_argument('--scenario-ids', type=Path, help='CSV with a scenario_id column, or one ID per line')

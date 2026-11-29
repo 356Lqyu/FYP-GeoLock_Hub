@@ -1,6 +1,6 @@
 # Methodology and Feature Summary
 
-Current acceptance evidence: [Stage 3J review and requirements matrix](supabase/tests/review-only/stage3j/README.md)
+Current acceptance evidence: Stage 3J review and requirements matrix (archived with the DEV-era review packages, original path `supabase/tests/review-only/stage3j/README.md`)
 reconciles historical 2/10/50-client experiments with the current deployed RPCs.
 Supervised direct recovery remains PASS; current multi-NGO acceptance has focused
 fixture/harness gaps. Permanent unattended recovery is not approved; job 3 remains
@@ -52,7 +52,7 @@ selection and `BATCHED` for published hub stock, and treats `COLLECTED` as termi
 `VALIDATED`, `DELIVERED` and `LEASE_EXPIRED` are not current donation states.
 Expiry is derived from database time and claim/lease evidence until protected
 recovery performs safe release or reconciliation. See the current
-[closure and authority review](docs/audits/2026-10-23-stage3i-closure-and-next-stage-plan.md).
+closure and authority review (archived, original path `docs/audits/2026-10-23-stage3i-closure-and-next-stage-plan.md`).
 
 The project recommends a clear coordination authority contract before advanced features are built. This includes a formal state machine such as:
 - AVAILABLE
