@@ -525,7 +525,13 @@ class OfflineHarnessTests(unittest.TestCase):
                     patch.object(HARNESS, 'validate_runtime_dependencies'), \
                     patch.object(RUNNER, 'execute_run', return_value=0) as execute, \
                     patch.object(RUNNER, 'hosted_run_lock', return_value=nullcontext('held')) as lock:
-                self.assertEqual(RUNNER.main(['--mode', 'hosted', '--preflight-only']), 0)
+                for argv in (['--mode', 'hosted', '--preflight-only'],
+                             ['--mode', 'hosted', '--preflight-only', '--confirm-project', 'wrong']):
+                    with self.assertRaises(SystemExit):
+                        RUNNER.main(argv)
+                execute.assert_not_called()
+                self.assertEqual(RUNNER.main(['--mode', 'hosted', '--preflight-only',
+                                              '--confirm-project', target.project]), 0)
                 lock.assert_not_called()
                 with self.assertRaises(SystemExit):
                     RUNNER.main(['--mode', 'hosted', '--confirm-project', 'wrong'])
@@ -673,6 +679,31 @@ class OfflineHarnessTests(unittest.TestCase):
         comparison.mkdir()
         for name in RUNNER.results.COMPARISON_FILES:
             (comparison / name).write_bytes(b'synthetic comparison')
+
+    def test_hosted_run_preserves_latest_and_verifies_candidate_offline(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ), \
+                patch.object(HARNESS, 'RESULTS_ROOT', Path(temp)), \
+                patch.object(RUNNER, 'preflight', return_value=({'mode': 'hosted'}, {})), \
+                patch.object(RUNNER.hosted, 'verify_run_lock'), \
+                patch.object(RUNNER.hosted, 'verify_identity'), \
+                patch.object(HARNESS, 'check_inputs', return_value={'input': 'hash'}), \
+                patch.object(HARNESS, 'run_method') as run_method, \
+                patch.object(RUNNER.compare, 'main', side_effect=self.write_comparison_fixture):
+            root = Path(temp)
+            target = RUNNER.hosted.HostedTarget.from_config(self._hosted_config(root))
+            original = root / 'latest'
+            original.mkdir()
+            (original / 'evidence').write_bytes(b'original')
+            run_id = 'a' * 32
+            args = Namespace(method='all', run_id=run_id, preflight_only=False)
+            self.assertEqual(RUNNER.execute_run(args, target, target, reset_conn='held'), 0)
+            self.assertEqual(RUNNER.main(['--verify-candidate', run_id]), 0)
+            self.assertEqual((original / 'evidence').read_bytes(), b'original')
+            self.assertEqual(run_method.call_count, 3)
+            with self.assertRaisesRegex(SystemExit, 'refusing to overwrite'):
+                RUNNER.execute_run(args, target, target, reset_conn='held')
+            self.assertEqual(run_method.call_count, 3)
 
     def test_full_run_replaces_only_after_success_and_keeps_failed_output_bounded(self):
         from argparse import Namespace

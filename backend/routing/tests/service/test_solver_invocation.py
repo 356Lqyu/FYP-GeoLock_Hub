@@ -49,7 +49,7 @@ class SolverInvocationTests(unittest.TestCase):
 
     def test_worker_scopes_are_subsets_of_migration_001_execute_grants(self):
         root=Path(__file__).resolve().parents[4]
-        sql=(root/'docs/stage8/integration/001_authority_proposal.sql').read_text()
+        sql=(root/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/integration/001_authority_proposal.sql').read_text()
         grants={}
         for functions,role in re.findall(r'GRANT EXECUTE ON FUNCTION\s+(.*?)\s+TO\s+(geolock_\w+)\s*;',sql,re.S):
             grants.setdefault(role,set()).update(re.findall(r'public\.(\w+)\(',functions))

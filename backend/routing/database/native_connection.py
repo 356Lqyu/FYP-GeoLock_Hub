@@ -11,7 +11,7 @@ from pathlib import Path
 PROFILE_SHA='01882460fe521e0ea1a50082a3d576c9b2a20208dd4d3ef943b0741cc5adb745'
 SERVICE='geolock_dev_graph_initializer'
 ROOT=Path(__file__).resolve().parents[3]
-PROFILE=ROOT/'docs/stage8/stage-a/deployment-preparation/routing-initialization/pg_service.proposed.conf'
+PROFILE=ROOT/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/stage-a/deployment-preparation/routing-initialization/pg_service.proposed.conf'
 
 
 SETTINGS={'host','port','dbname','user','sslmode','sslrootcert','options','connect_timeout'}

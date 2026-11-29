@@ -11,4 +11,3 @@ e4/experiment_result/*.json -text whitespace=cr-at-eol
 e4/experiment_result/*.md -text whitespace=cr-at-eol
 e4/experiment_result/*.png -text
 e4/experiment_result/*.pdf -text
-e4/experiment_result/published_provenance/** -text whitespace=cr-at-eol

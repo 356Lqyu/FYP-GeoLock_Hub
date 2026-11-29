@@ -6,6 +6,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -114,6 +115,16 @@ def execute_run(args, dsn, target, *, reset_conn=None):
         print('Read-only preflight passed; no result directory or database changes were made.')
         return 0
 
+    if isinstance(target, hosted.HostedTarget):
+        candidate = harness.run_output_path(harness.RESULTS_ROOT, f'candidate-{args.run_id}')
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        with cluster_run_lock(candidate.parent / '.publication.lock', 'results'):
+            generate_results(args, dsn, target, identity, inventory, input_hashes, candidate,
+                             reset_conn=reset_conn)
+            results.verify(candidate)
+        print(f'E2 candidate complete: {candidate} (run ID: {args.run_id})')
+        return 0
+
     publication = results.Publication(harness.RESULTS_ROOT, full=args.method == 'all')
     root = publication.active.parent
     root.mkdir(parents=True, exist_ok=True)
@@ -182,30 +193,38 @@ def main(argv=None):
     parser.add_argument('--mode', choices=('local', 'hosted'), default='local')
     parser.add_argument('--register-hosted', nargs=3, metavar=('PROJECT_REF', 'POOLER_HOST', 'CA_FILE'),
                         help='write password-free local enrollment and print dashboard marker SQL')
-    parser.add_argument('--confirm-project', help='exact enrolled project reference for a destructive hosted run')
+    parser.add_argument('--confirm-project', help='exact enrolled project reference for any hosted connection')
     parser.add_argument('--method', choices=('all', *METHODS), default='all')
     offline = parser.add_mutually_exclusive_group()
     offline.add_argument('--verify-latest', action='store_true', help='verify published result checksums offline')
+    offline.add_argument('--verify-candidate', metavar='RUN_ID', help='verify one hosted candidate offline')
     offline.add_argument('--recover-results', action='store_true', help='recover interrupted result publication offline')
     parser.add_argument('--preflight-only', action='store_true')
     parser.add_argument('--allow-start', action='store_true',
                         help='allow a local preflight to start the configured E2 cluster')
     args = parser.parse_args(argv)
-    if args.verify_latest or args.recover_results:
+    if args.verify_latest or args.verify_candidate is not None or args.recover_results:
         if (args.register_hosted or args.confirm_project or args.preflight_only or args.allow_start
                 or args.method != 'all' or args.mode != 'local'):
             parser.error('Result verification and recovery are separate offline operations')
         publication = results.Publication(harness.RESULTS_ROOT)
+        if args.verify_candidate is not None and not re.fullmatch(r'[0-9a-f]{32}', args.verify_candidate):
+            parser.error('--verify-candidate requires a 32-character hexadecimal run ID')
         with cluster_run_lock(publication.active.parent / '.publication.lock', 'results'):
             if args.recover_results:
                 publication.recover()
                 results.Publication(harness.RESULTS_ROOT, full=False).recover()
                 print('E2 result publication recovery complete.')
             else:
-                manifest = results.verify(publication.active)
+                path = (publication.active.parent / f'candidate-{args.verify_candidate}'
+                        if args.verify_candidate else publication.active)
+                manifest = results.verify(path)
+                if args.verify_candidate and manifest['experiment_run_id'] != args.verify_candidate:
+                    raise SystemExit('E2 candidate directory and manifest run IDs differ.')
                 if manifest['benchmark_input_sha256'] != harness.check_inputs(harness.TABLES):
-                    raise SystemExit('Published E2 benchmark hashes differ from the frozen inputs.')
-                print(f"Verified latest E2 result and frozen inputs (run ID: {manifest['experiment_run_id']}).")
+                    raise SystemExit('E2 result benchmark hashes differ from the frozen inputs.')
+                label = 'candidate' if args.verify_candidate else 'latest'
+                print(f"Verified {label} E2 result and frozen inputs (run ID: {manifest['experiment_run_id']}).")
         return 0
     args.run_id = uuid.uuid4().hex
     if args.register_hosted:
@@ -219,15 +238,15 @@ def main(argv=None):
         parser.error('--allow-start is for local mode only')
     if args.mode == 'local' and args.confirm_project:
         parser.error('--confirm-project is for hosted mode only')
-    if args.mode == 'hosted' and not args.preflight_only and not args.confirm_project:
+    if args.mode == 'hosted' and not args.confirm_project:
         parser.error('a hosted run requires --confirm-project with the enrolled project reference')
     dsn, target = harness.get_target_config(args.mode)
     harness.validate_runtime_dependencies()
     if args.mode == 'hosted':
-        if args.preflight_only:
-            return execute_run(args, dsn, target)
         if args.confirm_project != target.project:
             parser.error('--confirm-project must match the enrolled project reference')
+        if args.preflight_only:
+            return execute_run(args, dsn, target)
         with hosted_run_lock(target) as reset_conn:
             return execute_run(args, dsn, target, reset_conn=reset_conn)
     cluster = harness.LocalPostgresCluster(target)

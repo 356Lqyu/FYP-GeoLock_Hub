@@ -68,7 +68,7 @@ class NativeServiceTests(unittest.TestCase):
 
     def test_launcher_mode_has_no_powershell_password_or_dsn(self):
         root=Path(__file__).resolve().parents[4]
-        text=(root/'docs/stage8/functional-routing/run_readonly_graph_probe.ps1').read_text()
+        text=(root/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/functional-routing/run_readonly_graph_probe.ps1').read_text()
         native=text.split('if ($NativeServiceDiagnostic) {\n        #',1)[1].split('} elseif',1)[0]
         self.assertIn('diagnostics.native_service_check',native)
         self.assertNotIn('Read-Host',native)

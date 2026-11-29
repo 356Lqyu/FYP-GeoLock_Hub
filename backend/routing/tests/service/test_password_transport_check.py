@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from backend.routing.database.password_input import compare, read_native_console_password
 
 ROOT=Path(__file__).resolve().parents[4]
-LAUNCHER=ROOT/'docs/stage8/functional-routing/run_readonly_graph_probe.ps1'
+LAUNCHER=ROOT/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/functional-routing/run_readonly_graph_probe.ps1'
 
 
 def dsn(password):

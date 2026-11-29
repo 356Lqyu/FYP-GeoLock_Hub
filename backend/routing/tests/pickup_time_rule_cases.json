@@ -1,0 +1,674 @@
+[
+ {
+  "name": "hub_before_opening",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T08:00:00+08:00",
+  "end": "2026-11-30T12:00:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-11-30T09:00:00+08:00",
+   "2026-11-30T12:00:00+08:00"
+  ]
+ },
+ {
+  "name": "hub_split_hours_morning_too_short_moves_to_afternoon",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T11:46:00+08:00",
+  "end": "2026-11-30T15:46:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-11-30T14:00:00+08:00",
+   "2026-11-30T15:46:00+08:00"
+  ]
+ },
+ {
+  "name": "hub_service_ends_exactly_at_closing",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T11:45:00+08:00",
+  "end": "2026-11-30T15:45:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-11-30T11:45:00+08:00",
+   "2026-11-30T12:00:00+08:00"
+  ]
+ },
+ {
+  "name": "hub_one_minute_late_no_afternoon_in_horizon",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T11:46:00+08:00",
+  "end": "2026-11-30T14:14:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_lunch_gap_only",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T12:00:00+08:00",
+  "end": "2026-11-30T14:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_closed_day",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-12-01T09:00:00+08:00",
+  "end": "2026-12-01T13:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_close_24_00",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-12-02T23:00:00+08:00",
+  "end": "2026-12-03T03:00:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-12-02T23:00:00+08:00",
+   "2026-12-03T00:00:00+08:00"
+  ]
+ },
+ {
+  "name": "hub_24_00_ends_exactly_at_midnight",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-12-02T23:45:00+08:00",
+  "end": "2026-12-03T03:45:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-12-02T23:45:00+08:00",
+   "2026-12-03T00:00:00+08:00"
+  ]
+ },
+ {
+  "name": "hub_midnight_crossing_to_next_day",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-12-02T23:50:00+08:00",
+  "end": "2026-12-03T03:50:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-12-03T00:00:00+08:00",
+   "2026-12-03T02:00:00+08:00"
+  ]
+ },
+ {
+  "name": "hub_utc_input_previous_utc_day",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "14:00",
+       "close": "17:00"
+      }
+     ],
+     "wed": [
+      {
+       "open": "20:00",
+       "close": "24:00"
+      }
+     ],
+     "thu": [
+      {
+       "open": "00:00",
+       "close": "02:00"
+      }
+     ],
+     "sat": [
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-29T23:30:00+00:00",
+  "end": "2026-11-30T03:30:00+00:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-11-30T01:00:00+00:00",
+   "2026-11-30T03:30:00+00:00"
+  ]
+ },
+ {
+  "name": "hub_invalid_hours_close_before_open",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "12:00",
+       "close": "09:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T08:00:00+08:00",
+  "end": "2026-11-30T12:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_invalid_hours_overlap",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      },
+      {
+       "open": "11:00",
+       "close": "13:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T08:00:00+08:00",
+  "end": "2026-11-30T12:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_invalid_hours_bad_day",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "monday": [
+      {
+       "open": "09:00",
+       "close": "12:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T08:00:00+08:00",
+  "end": "2026-11-30T12:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_invalid_hours_empty_object",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {}
+   }
+  },
+  "start": "2026-11-30T08:00:00+08:00",
+  "end": "2026-11-30T12:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_no_hours",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {}
+  },
+  "start": "2026-11-30T08:00:00+08:00",
+  "end": "2026-11-30T12:00:00+08:00",
+  "service_minutes": 15,
+  "expected": null
+ },
+ {
+  "name": "hub_touching_intervals_valid",
+  "observation": {
+   "listing": {
+    "source_type": "HUB_BATCH"
+   },
+   "hub": {
+    "operating_hours": {
+     "mon": [
+      {
+       "open": "09:00",
+       "close": "10:00"
+      },
+      {
+       "open": "10:00",
+       "close": "11:00"
+      }
+     ]
+    }
+   }
+  },
+  "start": "2026-11-30T09:50:00+08:00",
+  "end": "2026-11-30T13:50:00+08:00",
+  "service_minutes": 15,
+  "expected": [
+   "2026-11-30T10:00:00+08:00",
+   "2026-11-30T11:00:00+08:00"
+  ]
+ },
+ {
+  "name": "direct_before_0900",
+  "observation": {
+   "listing": {
+    "source_type": "DIRECT_DONATION"
+   }
+  },
+  "start": "2026-11-30T08:50:00+08:00",
+  "end": "2026-11-30T12:50:00+08:00",
+  "service_minutes": 10,
+  "expected": [
+   "2026-11-30T09:00:00+08:00",
+   "2026-11-30T12:50:00+08:00"
+  ]
+ },
+ {
+  "name": "direct_ends_exactly_1800",
+  "observation": {
+   "listing": {
+    "source_type": "DIRECT_DONATION"
+   }
+  },
+  "start": "2026-11-30T17:50:00+08:00",
+  "end": "2026-11-30T21:50:00+08:00",
+  "service_minutes": 10,
+  "expected": [
+   "2026-11-30T17:50:00+08:00",
+   "2026-11-30T18:00:00+08:00"
+  ]
+ },
+ {
+  "name": "direct_1755_too_late",
+  "observation": {
+   "listing": {
+    "source_type": "DIRECT_DONATION"
+   }
+  },
+  "start": "2026-11-30T17:55:00+08:00",
+  "end": "2026-11-30T21:55:00+08:00",
+  "service_minutes": 10,
+  "expected": null
+ },
+ {
+  "name": "direct_1800_closed",
+  "observation": {
+   "listing": {
+    "source_type": "DIRECT_DONATION"
+   }
+  },
+  "start": "2026-11-30T18:00:00+08:00",
+  "end": "2026-11-30T22:00:00+08:00",
+  "service_minutes": 10,
+  "expected": null
+ },
+ {
+  "name": "direct_overnight_next_morning",
+  "observation": {
+   "listing": {
+    "source_type": "DIRECT_DONATION"
+   }
+  },
+  "start": "2026-11-30T23:00:00+08:00",
+  "end": "2026-12-01T09:10:00+08:00",
+  "service_minutes": 10,
+  "expected": [
+   "2026-12-01T09:00:00+08:00",
+   "2026-12-01T09:10:00+08:00"
+  ]
+ },
+ {
+  "name": "direct_every_day_incl_sunday",
+  "observation": {
+   "listing": {
+    "source_type": "DIRECT_DONATION"
+   }
+  },
+  "start": "2026-11-29T10:00:00+08:00",
+  "end": "2026-11-29T14:00:00+08:00",
+  "service_minutes": 10,
+  "expected": [
+   "2026-11-29T10:00:00+08:00",
+   "2026-11-29T14:00:00+08:00"
+  ]
+ }
+]

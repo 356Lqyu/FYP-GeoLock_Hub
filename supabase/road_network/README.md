@@ -205,8 +205,45 @@ step 2c and in `freeze_kl_selangor_graph.sql`) and freeze a new routing graph. T
 
 ## Setting up a new Supabase project
 
-Enable `pgrouting` (schema `extensions`), run `supabase/tests/road_network_preflight.sql`
-(all rows `ok = true`), run `supabase/migrations/20261020_operational_road_node_resolution.sql`,
-then import as in step 2.
+The Python importer and SQL Editor steps a and d above are for DEV only: the importer refuses
+any connection string that is not DEV `rcgyuwiidqvrgbxswhqj`, and `free_previous_snapshot.sql`
+and `output/activate_snapshot.sql` are not in this repository. On a new project:
+
+1. **Database.** Run `supabase/GeoLock_Hub_Complete_Setup.sql` once in the SQL Editor (root
+   `README.md`, section 2). It installs PostGIS and pgRouting in schema `extensions`, the three
+   road tables, the road-node resolver `geolock_resolve_road_node` (snap limit fixed at 500 m)
+   and the routing freeze triggers. Do not run the files in `supabase/migrations/`; they are
+   change history only, and no separate preflight is needed.
+2. **Coverage.** Run `output/operational_road_coverage.sql`. It registers
+   `OSM-OPS-20261018-KLSEL` as not approved and not active.
+3. **Nodes and edges.** Table Editor → `road_network_nodes` → Import data from CSV →
+   `output/road_network_nodes.csv`, then `road_network_edges` → `output/road_network_edges.csv`.
+   Expect 205,524 and 454,178 rows. If an upload fails, run
+   `truncate public.road_network_edges, public.road_network_nodes;` and start again from the
+   nodes file. No graph is frozen yet, so the freeze triggers allow the import.
+4. **Activate.** In the SQL Editor, check the counts and activate the one coverage row, the
+   same checks and update the DEV importer makes:
+
+   ```sql
+   select (select count(*) from public.road_network_nodes)             as nodes,     -- 205524
+          (select count(*) from public.road_network_edges)             as edges,     -- 454178
+          (select count(*) from public.road_network_edges e
+            where not exists (select 1 from public.road_network_nodes n
+                               where n.osm_node_id = e.target_node))   as dangling,  -- 0
+          (select count(*) from public.road_network_coverage)          as coverage;  -- 1
+   -- Only if all four values match:
+   update public.road_network_coverage
+      set approved_at = coalesce(approved_at, clock_timestamp()), active_flag = true
+    where network_snapshot_id = 'OSM-OPS-20261018-KLSEL';
+   ```
+
+5. **Verify.** Run the place test in step 3 above: the four places in the service area get a
+   node, Ipoh and Johor Bahru do not.
+6. **Freeze.** The routing owner runs `freeze_kl_selangor_graph.sql` as in step 4 above. After
+   the freeze the road tables can no longer change (`GRAPH_REVISION_FROZEN`); a different
+   network then needs a new project.
+7. **Bind eligibility.** Fill in and run the section 9 template at the end of
+   `GeoLock_Hub_Complete_Setup.sql` with the new `graph_id` and digest. Until then claim
+   eligibility fails closed.
 
 Road data © OpenStreetMap contributors, ODbL 1.0.

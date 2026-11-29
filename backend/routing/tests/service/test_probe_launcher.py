@@ -11,7 +11,7 @@ from psycopg.conninfo import conninfo_to_dict
 from backend.routing.database.supabase_rpc import RoleRpc
 
 ROOT=Path(__file__).resolve().parents[4]
-LAUNCHER=ROOT/'docs/stage8/functional-routing/run_readonly_graph_probe.ps1'
+LAUNCHER=ROOT/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/functional-routing/run_readonly_graph_probe.ps1'
 
 
 class ProbeLauncherTests(unittest.TestCase):
@@ -43,7 +43,7 @@ class ProbeLauncherTests(unittest.TestCase):
                 self.assertNotIn('options',conninfo_to_dict(dsn))
                 self.assertNotIn('service',conninfo_to_dict(dsn))
                 profile=configparser.ConfigParser(interpolation=None)
-                profile.read(ROOT/'docs/stage8/stage-a/deployment-preparation/routing-initialization/pg_service.proposed.conf')
+                profile.read(ROOT/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/stage-a/deployment-preparation/routing-initialization/pg_service.proposed.conf')
                 reference=profile['geolock_dev_graph_initializer']
                 for field in ('host','port','dbname','user','sslmode','sslrootcert'):
                     self.assertEqual(conninfo_to_dict(dsn)[field],reference[field])
