@@ -5,7 +5,7 @@ canonical JSON hashes. This module checks relationships, not DB authenticity.
 Only a future trusted RPC transport can attest where the bundle came from.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import copy
 import re
 
@@ -22,6 +22,70 @@ class IntegrationInput:
     snapshot: object
     excluded_vehicles: tuple
     excluded_observations: tuple
+
+
+# Pickup-time rule (policy v3). Must equal SQL routing_private.permitted_pickup_interval
+# and routing_private.restrict_to_pickup_hours exactly. Policies without the key
+# (v1/v2 snapshots) keep the original window, unchanged.
+PICKUP_TIME_RULE = 'HUB_OPERATING_HOURS_DIRECT_0900_1800'
+_MYT = timezone(timedelta(hours=8))  # Asia/Kuala_Lumpur has no daylight saving time
+_DAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+_OPEN = re.compile(r'([01][0-9]|2[0-3]):[0-5][0-9]')
+_CLOSE = re.compile(r'(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)')
+DIRECT_PICKUP_HOURS = (('09:00', '18:00'),)
+
+
+def _valid_hours(hours):
+    """Mirror of public.geolock_valid_operating_hours."""
+    if not isinstance(hours, dict):
+        return False
+    count = 0
+    for day, intervals in hours.items():
+        if day not in _DAYS or not isinstance(intervals, list):
+            return False
+        prev = None
+        for iv in sorted(intervals, key=lambda x: str(x.get('open', '')) if isinstance(x, dict) else ''):
+            if not isinstance(iv, dict) or not isinstance(iv.get('open'), str) or not isinstance(iv.get('close'), str):
+                return False
+            if not _OPEN.fullmatch(iv['open']) or not _CLOSE.fullmatch(iv['close']):
+                return False
+            if iv['close'] != '24:00' and iv['close'] <= iv['open']:
+                return False
+            if prev is not None and iv['open'] < prev:
+                return False
+            prev = '23:59:60' if iv['close'] == '24:00' else iv['close']
+            count += 1
+    return count > 0
+
+
+def permitted_pickup_interval(direct, hub, start, end, service):
+    """Earliest permitted interval overlapping [start, end] for >= service minutes, or None."""
+    need = timedelta(minutes=service)
+    first = start.astimezone(_MYT).date() - timedelta(days=1)
+    last = end.astimezone(_MYT).date()
+    if direct:
+        weekly = None
+    else:
+        hours = (hub or {}).get('operating_hours')
+        if not _valid_hours(hours):
+            return None
+        weekly = hours
+    found = []
+    day = first
+    while day <= last:
+        rows = DIRECT_PICKUP_HOURS if direct else [(iv['open'], iv['close']) for iv in weekly.get(_DAYS[day.weekday()], [])]
+        for o, c in rows:
+            midnight = datetime(day.year, day.month, day.day, tzinfo=_MYT)
+            s = midnight + timedelta(hours=int(o[:2]), minutes=int(o[3:]))
+            e = midnight + (timedelta(days=1) if c == '24:00' else timedelta(hours=int(c[:2]), minutes=int(c[3:])))
+            lo, hi = max(s, start), min(e, end)
+            if hi >= lo + need:
+                found.append((s, e, lo, hi))
+        day += timedelta(days=1)
+    if not found:
+        return None
+    _, _, lo, hi = min(found, key=lambda x: (x[0], x[1]))
+    return lo.astimezone(start.tzinfo), hi.astimezone(start.tzinfo)
 
 
 def timestamp(value):
@@ -49,6 +113,8 @@ def prepare_bundle(bundle):
     lease_rule = policy.get('lease_admission')
     require(lease_rule in (None, PER_TASK_LEASE_ADMISSION), 'UNSUPPORTED_LEASE_ADMISSION')
     per_task = lease_rule == PER_TASK_LEASE_ADMISSION
+    pickup_rule = policy.get('pickup_time_rule')
+    require(pickup_rule in (None, PICKUP_TIME_RULE), 'UNSUPPORTED_PICKUP_TIME_RULE')
     matrix = m['body']
     require(matrix['source_kind'] == 'OPERATIONAL_ROAD_NETWORK', 'OPERATIONAL_MATRIX_REQUIRED')
     net = matrix['network_snapshot_id']
@@ -92,7 +158,16 @@ def prepare_bundle(bundle):
         ends = [horizon] + [timestamp(d['availability_end']) for d in donations if d['availability_end'] is not None]
         if listing['listing_expires_at'] is not None: ends.append(timestamp(listing['listing_expires_at']))
         service=policy['direct_service_minutes' if direct else 'hub_service_minutes']
-        if min(ends)-max(starts)<timedelta(minutes=service) or min(ends)<=max(starts):
+        window_start, window_end = max(starts), min(ends)
+        provenance = 'Explicit policy '+s['policy_id']+' intersected with captured donor/listing windows'
+        if pickup_rule is not None:
+            permitted = permitted_pickup_interval(direct, None if direct else obs['hub'], window_start, window_end, service)
+            if permitted is None:
+                excluded.append((t['task_id'],'NO_SERVICE_WINDOW_IN_HORIZON'))
+                continue
+            window_start, window_end = permitted
+            provenance += ' and ' + ('household pickup hours 09:00-18:00 Asia/Kuala_Lumpur' if direct else 'captured hub operating hours')
+        if window_end-window_start<timedelta(minutes=service) or window_end<=window_start:
             excluded.append((t['task_id'],'NO_SERVICE_WINDOW_IN_HORIZON'))
             continue
         tasks.append(dict(task_id=t['task_id'], ngo_id=t['ngo_user_id'], claim_id=t['claim_id'], claim_ngo_id=c['ngo_user_id'],
@@ -102,7 +177,7 @@ def prepare_bundle(bundle):
             listing_expires_at=listing['listing_expires_at'], listing_version=listing['listing_version'], task_state_token=digest(t),
             claim_state_token=digest(c), lease_state_token=digest(le), pickup=pickup, authorized_pickup=authorized,
             weight_kg=t['load_kg'], listing_weight_kg=listing['listing_weight_kg'],
-            time_window=dict(start=max(starts).isoformat(), end=min(ends).isoformat(), provenance='Explicit policy '+s['policy_id']+' intersected with captured donor/listing windows'),
+            time_window=dict(start=window_start.isoformat(), end=window_end.isoformat(), provenance=provenance),
             service_minutes=service, mandatory=policy['mandatory'],
             has_route_assignment=obs['has_route_assignment'], reconciliation_blocked=c['claim_status']=='RECONCILIATION_REQUIRED',
             donations=[dict(donation_id=d['donation_id'], donation_status=d['donation_status'], state_token=digest(d)) for d in donations], batch=batch))

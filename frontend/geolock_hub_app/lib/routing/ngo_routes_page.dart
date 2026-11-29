@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../claim_card.dart';
 import 'ngo_fleet_page.dart';
 import 'ngo_routing_repository.dart';
+import 'other_claimed_pickups.dart';
 import 'routing_page_support.dart';
 import 'proposed_route_view.dart';
 import 'routing_feedback.dart';
@@ -842,6 +843,8 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                     ? 'Pickup task eligibility unavailable. Refresh to verify.'
                     : _hasAssignedPickups
                     ? 'No eligible claimed pickup tasks remain for a new route. Existing pickups are assigned to your route below. Review its pickup readiness.'
+                    : _otherClaims.isNotEmpty
+                    ? 'No eligible claimed pickup tasks are available for a new route right now. Your other active claimed pickups are listed under Not currently plannable.'
                     : 'No eligible claimed pickup tasks are available for a new route. Review claim eligibility, leases and reconciliation in My Claims.',
               ),
             ),
@@ -854,6 +857,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                 '${claimLeaseMessage(t, eligible: _eligibleClaimIds.contains(t['claim_id']), showEligibility: false)}',
               ),
             ),
+          ..._otherClaimedSection(),
           if (!repository.planningConfigured)
             Text(
               repository.plannerConfigurationMessage,
@@ -993,12 +997,61 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     if (!repository.planningConfigured) {
       return 'The route planner is not configured. Check Route Support.';
     }
+    if (_displayClaims.isEmpty) {
+      return 'Generate Route is unavailable because no claimed pickup is '
+          'currently eligible for route planning.';
+    }
     if (_selected.isEmpty) return 'Select an eligible vehicle to continue.';
     if (_selected.length > 1) {
       return 'Select one vehicle. Start Route runs one vehicle route at a time.';
     }
-    if (_displayClaims.isEmpty) return 'There are no eligible claimed pickups.';
     return null;
+  }
+
+  /// Display only; never selectable and never sent to route planning.
+  List<ClaimCard> get _otherClaims => otherClaimedPickups(
+    overview: _overview,
+    claims: _claims,
+    routeDetails: _routeDetails.values,
+  );
+
+  List<Widget> _otherClaimedSection() {
+    // Without the protected overview, eligible and other pickups cannot be told
+    // apart, so nothing is listed (claim cards never imply eligibility).
+    if (_overview == null) return const [];
+    if (!_claimsVerified) {
+      return const [
+        GeoSectionTitle('Not currently plannable'),
+        ListTile(
+          key: Key('other-claims-unavailable'),
+          title: Text(
+            'Claimed pickup details could not be loaded. Refresh to check other claimed pickups.',
+          ),
+        ),
+      ];
+    }
+    final others = _otherClaims;
+    if (others.isEmpty) return const [];
+    return [
+      const GeoSectionTitle('Not currently plannable'),
+      const Text(
+        'These active claimed pickups are not in the current route-planning '
+        'list. They are kept on your claim and cannot be selected for Generate Route.',
+        key: Key('other-claims-intro'),
+      ),
+      for (final card in others)
+        ListTile(
+          key: Key('other-claim-${card.claimId}'),
+          leading: const Icon(Icons.schedule_outlined),
+          title: Text(card.title ?? 'Claimed pickup'),
+          subtitle: Text(
+            '${otherClaimedPickupType(card)} · ${card.listingWeightKg ?? '—'} kg · '
+            'Claim ${card.claimStatus ?? '—'} · Task ${card.taskStatus ?? '—'}\n'
+            'Lease expires ${routeMytTime(card.raw['lease_expires_at'])}\n'
+            '${otherClaimedPickupNote(card)}',
+          ),
+        ),
+    ];
   }
 
   Iterable<String> get _capacityGuidance sync* {

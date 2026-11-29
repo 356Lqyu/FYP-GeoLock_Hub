@@ -215,7 +215,9 @@ def validate_plan(snapshot, plan: Plan) -> ValidationResult:
         if plan.secondary_objective_scaled is not None:
             reported_distance = number(plan.secondary_objective_scaled)
             actual_distance = km*Decimal(1_000_000)
-            if not reported_distance.is_finite() or reported_distance != actual_distance:
+            # CP-SAT reports its integer objective as a double, which can be one ulp off
+            # (e.g. 3163510.0000000005 mm). Same 0.000001 mm tolerance as the bound checks.
+            if not reported_distance.is_finite() or abs(reported_distance-actual_distance) > Decimal("0.000001"):
                 issue("OPTIMIZATION_DISTANCE", "reported secondary distance disagrees with independently summed directed arcs")
         if plan.secondary_bound_scaled is not None:
             distance_bound = number(plan.secondary_bound_scaled)
