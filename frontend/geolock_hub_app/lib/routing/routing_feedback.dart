@@ -130,7 +130,7 @@ String routeOperationMessage(Map<String, dynamic> operation) {
 /// Phase 2: why a generated route must be started by its deadline.
 String? deadlineReasonLabel(Object? reason) => switch (reason) {
   'LEASE' => 'Limited by a claim deadline in this route.',
-  'SERVICE_WINDOW' => 'Limited by a donor pickup window in this route.',
+  'SERVICE_WINDOW' => 'Limited by an allowed pickup window in this route.',
   'HORIZON' => 'Limited by the 240-minute route limit.',
   _ => null,
 };
@@ -139,7 +139,7 @@ String deadlineExpiredMessage(Object? reason) => switch (reason) {
   'LEASE' =>
     'A claim in this route no longer has enough time left. Generate a new route.',
   'SERVICE_WINDOW' =>
-    'A donor pickup window in this route has closed. Generate a new route.',
+    'An allowed pickup window in this route has closed. Generate a new route.',
   'HORIZON' =>
     'This route would no longer finish within the route limit. Generate a new route.',
   _ => 'This generated route expired. Generate a new route to continue.',
@@ -239,7 +239,7 @@ String? proposalExpiredReason({
     return "Confirmed by the database: the first pickup's claim lease or pickup window no longer allows it.";
   }
   if (reason == 'SERVICE_WINDOW') {
-    return 'Confirmed by the database: a donor pickup window has closed.';
+    return 'Confirmed by the database: an allowed pickup window has closed.';
   }
   return null;
 }
@@ -258,7 +258,7 @@ String stopInfeasibleMessage(
       'LEASE' =>
         'This pickup may not finish before its claim deadline (with the 15-minute margin). Complete it as soon as you can.',
       'SERVICE_WINDOW' =>
-        "This pickup may not finish inside the donor's pickup window. Complete it as soon as you can.",
+        'This pickup may not finish inside the allowed pickup window. Complete it as soon as you can.',
       'SOURCE_STALE' =>
         'This donation or claim changed after planning. If you collected the items, complete the pickup; otherwise ask the coordinator to review it.',
       _ =>
@@ -269,7 +269,7 @@ String stopInfeasibleMessage(
     'LEASE' =>
       'This pickup can no longer finish before its claim deadline (with the 15-minute margin).',
     'SERVICE_WINDOW' =>
-      "This pickup can no longer finish inside the donor's pickup window.",
+      'This pickup can no longer finish inside the allowed pickup window.',
     'SOURCE_STALE' => 'This donation or claim changed after planning.',
     _ => 'This pickup can no longer be collected as planned.',
   };

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolock_hub_app/claim_card.dart';
+import 'package:geolock_hub_app/ui/pickup_type_badge.dart';
 import 'package:geolock_hub_app/claim_cards_controller.dart';
 import 'package:geolock_hub_app/donation_pages.dart';
 import 'package:geolock_hub_app/dashboard_pages.dart';
@@ -217,6 +218,12 @@ void main() {
               'lease_recovery_pending': true,
             }),
             cardJson({
+              'claim_id': 'expired-terminal',
+              'title': 'Closed expired claim',
+              'claim_status': 'EXPIRED',
+              'lease_status': 'EXPIRED',
+            }),
+            cardJson({
               'claim_id': 'released',
               'title': 'Released claim',
               'claim_status': 'RELEASED',
@@ -237,18 +244,11 @@ void main() {
     expect(filters.map((chip) => (chip.label as Text).data), [
       'Active (1)',
       'Reconciliation (1)',
-      'Expired (1)',
-      'History (1)',
-      'All (4)',
+      'History (3)',
+      'All (5)',
     ]);
     expect(filters.map((chip) => chip.shape), everyElement(geoFilterChipShape));
-    expect(filters.map((chip) => chip.selected), [
-      true,
-      false,
-      false,
-      false,
-      false,
-    ]);
+    expect(filters.map((chip) => chip.selected), [true, false, false, false]);
     expect(find.text('Owned claim'), findsOneWidget);
     final activeBadge = find.widgetWithText(GeoStatusChip, 'Active');
     final activeCard = find.byKey(const ValueKey('claim-claim-1'));
@@ -260,13 +260,19 @@ void main() {
       tester.getTopLeft(activeBadge).dy,
       closeTo(tester.getTopLeft(find.text('Owned claim')).dy, 5),
     );
-    expect(find.widgetWithText(GeoStatusChip, 'Direct Pickup'), findsOneWidget);
+    expect(
+      find.widgetWithText(PickupTypeBadge, 'Direct Pickup'),
+      findsOneWidget,
+    );
     expect(find.text('Claim created'), findsOneWidget);
     expect(find.text('Lease expires'), findsOneWidget);
     expect(find.text('Pickup status'), findsOneWidget);
     expect(find.text('12 kg'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Pickup routes'), findsOneWidget);
-    expect(find.widgetWithText(OutlinedButton, 'Claim details'), findsOneWidget);
+    expect(
+      find.widgetWithText(OutlinedButton, 'Claim details'),
+      findsOneWidget,
+    );
     expect(
       tester.getTopLeft(find.text('Audit')).dy,
       greaterThan(tester.getTopLeft(find.text('Pickup routes')).dy),
@@ -289,17 +295,30 @@ void main() {
       expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
     }
 
-    await selectTab('expired');
+    expect(find.byKey(const ValueKey('claims-tab-expired')), findsNothing);
+    await selectTab('history');
     expect(find.text('Expired, awaiting recovery'), findsOneWidget);
-    expect(find.textContaining('database controls recovery'), findsOneWidget);
+    expect(find.textContaining('database controls recovery'), findsNWidgets(2));
     expect(find.text('Start Pickup'), findsNothing);
     expect(find.byKey(const ValueKey('claim-routes-expired')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('claim-routes-expired-terminal')),
+      findsNothing,
+    );
     expect(find.text('Cancel Claim'), findsNothing);
-    await selectTab('history');
+    expect(find.text('Closed expired claim'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Released claim'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.text('Released claim'), findsOneWidget);
     final releasedBadge = find.widgetWithText(GeoStatusChip, 'Released');
     expect(tester.widget<GeoStatusChip>(releasedBadge).tone, GeoTone.neutral);
-    expect(find.widgetWithText(GeoStatusChip, 'Hub Collection'), findsOneWidget);
+    expect(
+      find.widgetWithText(PickupTypeBadge, 'Hub Collection'),
+      findsOneWidget,
+    );
     await selectTab('reconciliation');
     final reconciliationBadge = find.widgetWithText(
       GeoStatusChip,
@@ -309,16 +328,14 @@ void main() {
       tester.widget<GeoStatusChip>(reconciliationBadge).tone,
       GeoTone.warning,
     );
-    expect(
-      find.text('Next pickup blocked'),
-      findsOneWidget,
-    );
+    expect(find.text('Next pickup blocked'), findsOneWidget);
     expect(
       find.widgetWithText(FilledButton, 'View reconciliation'),
       findsOneWidget,
     );
     await selectTab('all');
     expect(find.text('Owned claim'), findsOneWidget);
+    expect(find.text('Expired claim'), findsOneWidget);
     await selectTab('active');
     expect(find.text('Released claim'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -377,7 +394,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('claims-tab-expired')));
+      await tester.tap(find.byKey(const ValueKey('claims-tab-history')));
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
@@ -385,7 +402,7 @@ void main() {
       expect(
         tester
             .widget<ChoiceChip>(
-              find.byKey(const ValueKey('claims-tab-expired')),
+              find.byKey(const ValueKey('claims-tab-history')),
             )
             .selected,
         isTrue,

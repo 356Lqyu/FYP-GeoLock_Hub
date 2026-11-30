@@ -42,6 +42,9 @@ dependencies:
   uuid: ^4.6.0
   shared_preferences: ^2.5.6
   image_picker: ^1.2.1
+  # Already resolved (6.3.3) through supabase_flutter; listed directly because
+  # the route page opens the phone dialer with it.
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:

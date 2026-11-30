@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
 import 'package:geolock_hub_app/dashboard_pages.dart';
 import 'package:geolock_hub_app/donation_pages.dart';
 import 'package:geolock_hub_app/routing/route_resolution_repository.dart';
@@ -150,11 +151,14 @@ void main() {
     };
     final chips = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip));
     expect(chips.map((chip) => (chip.label as Text).data), [
-      for (final entry in filters.entries) '${entry.key} (${entry.value.length})',
+      for (final entry in filters.entries)
+        '${entry.key} (${entry.value.length})',
     ]);
     expect(chips.map((chip) => chip.shape), everyElement(geoFilterChipShape));
     expect(
-      chips.where((chip) => chip.selected).map((chip) => (chip.label as Text).data),
+      chips
+          .where((chip) => chip.selected)
+          .map((chip) => (chip.label as Text).data),
       ['All (6)'],
     );
     for (final entry in filters.entries) {
@@ -195,7 +199,10 @@ void main() {
       final label = find.descendant(of: chip, matching: find.byType(Text));
       await Scrollable.ensureVisible(tester.element(label), alignment: 0.5);
       await tester.pumpAndSettle();
-      expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+      expect(
+        tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+        isFalse,
+      );
       expect(chip.hitTestable(), findsOneWidget);
       await tester.tap(chip);
       await tester.pumpAndSettle();
@@ -215,9 +222,9 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: TextScaler.linear(1.2),
-            ),
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.2)),
             child: child!,
           ),
           home: Scaffold(
@@ -268,7 +275,7 @@ void main() {
       expect(find.text('7'), findsOneWidget);
       expect(find.text('Road distance'), findsNothing);
       expect(find.text('Created'), findsOneWidget);
-      expect(find.text('22/10/2026'), findsOneWidget);
+      expect(find.text(mytTimestamp('2026-10-22T01:00:00Z')!), findsOneWidget);
       expect(find.text('View details →'), findsNothing);
       expect(find.widgetWithText(ChoiceChip, 'All (1)'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -385,74 +392,76 @@ void main() {
     expect(find.text('Reconciliation (0)'), findsOneWidget);
   });
 
-  testWidgets('an open direct case without a donation ID cannot count as zero', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: DonorMyDonationsPage(
-            donationsLoader: () async => [
-              {'donation_id': 'rice', 'title': 'Rice'},
-            ],
-            reconciliationCasesLoader: () async => [
-              {'source_type': 'DIRECT_DONATION', 'case_status': 'OPEN'},
-            ],
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Reconciliation (—)'), findsOneWidget);
-    expect(find.text('Reconciliation (0)'), findsNothing);
-    expect(find.text('Rice'), findsOneWidget);
-  });
-
-  for (final myDonations in [false, true]) {
-    testWidgets('donor card chevron opens the same donation, list=$myDonations', (
-      tester,
-    ) async {
-      await tester.binding.setSurfaceSize(const Size(800, 1200));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final observer = _DonationNavigationObserver();
+  testWidgets(
+    'an open direct case without a donation ID cannot count as zero',
+    (tester) async {
       await tester.pumpWidget(
         MaterialApp(
-          navigatorObservers: [observer],
-          home: const _DonorTabHarness(),
+          home: Scaffold(
+            body: DonorMyDonationsPage(
+              donationsLoader: () async => [
+                {'donation_id': 'rice', 'title': 'Rice'},
+              ],
+              reconciliationCasesLoader: () async => [
+                {'source_type': 'DIRECT_DONATION', 'case_status': 'OPEN'},
+              ],
+            ),
+          ),
         ),
       );
       await tester.pumpAndSettle();
-      if (myDonations) {
-        await tester.tap(find.text('My Donations'));
+      expect(find.text('Reconciliation (—)'), findsOneWidget);
+      expect(find.text('Reconciliation (0)'), findsNothing);
+      expect(find.text('Rice'), findsOneWidget);
+    },
+  );
+
+  for (final myDonations in [false, true]) {
+    testWidgets(
+      'donor card chevron opens the same donation, list=$myDonations',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(800, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final observer = _DonationNavigationObserver();
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorObservers: [observer],
+            home: const _DonorTabHarness(),
+          ),
+        );
         await tester.pumpAndSettle();
-      }
-      final title = find.text('Rice donation');
-      await tester.ensureVisible(title);
-      await tester.pumpAndSettle();
-      final card = find.ancestor(
-        of: title,
-        matching: find.byType(DonationSummaryCard),
-      );
-      final chevron = find.descendant(
-        of: card,
-        matching: find.byIcon(Icons.chevron_right),
-      );
-      await tester.ensureVisible(chevron);
-      await tester.pumpAndSettle();
-      final bounds = tester.getRect(
-        find.descendant(of: card, matching: find.byType(InkWell)),
-      );
-      final icon = tester.getRect(chevron);
-      expect(bounds.right - icon.right, closeTo(12, 1));
-      expect(bounds.bottom - icon.bottom, closeTo(12, 1));
-      expect(find.text('View details →'), findsNothing);
-      await tester.tap(chevron);
-      expect(observer.detailsRoute, isNotNull);
-      final page = observer.detailsRoute!.builder(tester.element(card));
-      expect(page, isA<DonationDetailPage>());
-      expect((page as DonationDetailPage).donationId, 'donation-a');
-      await tester.pumpWidget(const SizedBox());
-    });
+        if (myDonations) {
+          await tester.tap(find.text('My Donations'));
+          await tester.pumpAndSettle();
+        }
+        final title = find.text('Rice donation');
+        await tester.ensureVisible(title);
+        await tester.pumpAndSettle();
+        final card = find.ancestor(
+          of: title,
+          matching: find.byType(DonationSummaryCard),
+        );
+        final chevron = find.descendant(
+          of: card,
+          matching: find.byIcon(Icons.chevron_right),
+        );
+        await tester.ensureVisible(chevron);
+        await tester.pumpAndSettle();
+        final bounds = tester.getRect(
+          find.descendant(of: card, matching: find.byType(InkWell)),
+        );
+        final icon = tester.getRect(chevron);
+        expect(bounds.right - icon.right, closeTo(12, 1));
+        expect(bounds.bottom - icon.bottom, closeTo(12, 1));
+        expect(find.text('View details →'), findsNothing);
+        await tester.tap(chevron);
+        expect(observer.detailsRoute, isNotNull);
+        final page = observer.detailsRoute!.builder(tester.element(card));
+        expect(page, isA<DonationDetailPage>());
+        expect((page as DonationDetailPage).donationId, 'donation-a');
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
   }
 
   testWidgets('a successful empty case read shows reconciliation zero', (
@@ -629,14 +638,14 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.home));
     await tester.pumpAndSettle();
-      final activeCard = find.widgetWithText(
-        DashboardStatCard,
-        'Active donations',
-      );
-      expect(
-        find.descendant(of: activeCard, matching: find.text('1')),
-        findsOneWidget,
-      );
+    final activeCard = find.widgetWithText(
+      DashboardStatCard,
+      'Active donations',
+    );
+    expect(
+      find.descendant(of: activeCard, matching: find.text('1')),
+      findsOneWidget,
+    );
     await tester.ensureVisible(find.text('Rice donation'));
     await tester.pumpAndSettle();
     final homeCard = find.descendant(
@@ -653,7 +662,7 @@ void main() {
       'Total quantity',
       '6',
       'Created',
-      '22/10/2026',
+      mytTimestamp('2026-10-22T01:00:00Z')!,
     ]) {
       expect(
         find.descendant(of: homeCard, matching: find.text(label)),
@@ -683,18 +692,18 @@ void main() {
             return {
               'contract': 'geolock.donor-claim-reconciliation.v1',
               'donation_id': 'donation-a',
-            'history_truncated': false,
-            'association_conflict': false,
+              'history_truncated': false,
+              'association_conflict': false,
               'contexts': [
                 {
-                'donation_id': 'donation-a',
+                  'donation_id': 'donation-a',
                   'claim_id': 'claim-a',
                   'task_id': 'task-a',
                   'route_id': 'route-a',
                   'case_id': 'case-a',
                   'title': 'Rice donation',
-                'source_type': 'DIRECT_DONATION',
-                'case_status': 'OPEN',
+                  'source_type': 'DIRECT_DONATION',
+                  'case_status': 'OPEN',
                   'can_submit_evidence': true,
                   'allowed_assertions': ['COLLECTED', 'NOT_COLLECTED'],
                 },

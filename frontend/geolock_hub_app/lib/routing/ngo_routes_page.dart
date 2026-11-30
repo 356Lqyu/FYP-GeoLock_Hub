@@ -7,6 +7,7 @@ import '../claim_card.dart';
 import 'ngo_fleet_page.dart';
 import 'ngo_routing_repository.dart';
 import 'other_claimed_pickups.dart';
+import 'pickup_contact.dart';
 import 'pickup_identity.dart';
 import 'routing_page_support.dart';
 import 'proposed_route_view.dart';
@@ -19,6 +20,7 @@ import 'reconciliation_status.dart';
 import 'routing_policy_display.dart';
 import '../ui/geolock_role_style.dart';
 import '../ui/donation_card_content.dart';
+import '../ui/pickup_type_badge.dart';
 
 class NgoRoutesPage extends StatefulWidget {
   const NgoRoutesPage({
@@ -98,6 +100,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           routeId: routeId,
           repository: repository,
           mapBuilder: widget.mapBuilder,
+          contactLoader: repository.currentPickupContact,
         ),
       ),
     );
@@ -504,6 +507,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           routeId: routeId!,
           repository: repository,
           mapBuilder: widget.mapBuilder,
+          contactLoader: repository.currentPickupContact,
         ),
       ),
     );
@@ -534,10 +538,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              proposalExpiredTitle,
-              style: geoTitleStyle(context),
-            ),
+            Text(proposalExpiredTitle, style: geoTitleStyle(context)),
             const SizedBox(height: 4),
             Text(
               proposalExpiredMessage(
@@ -603,8 +604,9 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           );
     final distance = metrics['total_travel_km'];
     final duration = metrics['total_route_minutes'];
-    final until = DateTime.tryParse(
-      '${status['effective_deadline'] ?? status['valid_until'] ?? ''}',
+    final startBy = routeMytTime(
+      status['effective_deadline'] ?? status['valid_until'],
+      missing: '',
     );
     final left = _validityRemaining;
     final limitedBy = deadlineReasonLabel(status['deadline_reason']);
@@ -638,9 +640,9 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              until == null
+              startBy.isEmpty
                   ? 'Validity unavailable. Refresh to verify.'
-                  : 'Start by ${two(until.toLocal().hour)}:${two(until.toLocal().minute)}'
+                  : 'Start by $startBy'
                         '${left == null ? '' : ' · ${left.inMinutes} min ${two(left.inSeconds % 60)} s left'}',
               key: const Key('generated-route-validity'),
             ),
@@ -1133,7 +1135,10 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                 if (card.taskStatus case final status?)
                   'Pickup status': status == 'CONFIRMED' ? 'Confirmed' : status,
                 'Lease expires': routeMytTime(card.raw['lease_expires_at']),
-                'Pickup hours': otherClaimedPickupHours(card),
+                'Pickup hours': otherClaimedPickupHours(
+                  card,
+                  _overview?['pickup_time_rule'],
+                ),
               },
             ),
           ),
@@ -1189,7 +1194,10 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
         child: DonationCardContent(
           title: pickupTitle(pickup),
           titleStyle: geoTitleStyle(context),
-          badge: GeoStatusChip(pickupType(task['source_type'])),
+          badge: PickupTypeBadge(
+            sourceType: task['source_type'],
+            fallback: const GeoStatusChip('Unavailable'),
+          ),
           thumbnail:
               fresh &&
                   claim.isValidActive &&
@@ -1247,10 +1255,21 @@ class NgoRouteDetailPage extends StatefulWidget {
     this.repository,
     this.mapBuilder,
     this.coordinationRepository,
+    this.contactLoader,
+    this.dialer,
   });
   final String routeId;
   final RoutingMapBuilder? mapBuilder;
   final NgoRoutingRepository? repository;
+
+  /// Current pickup contact read. Defaults to the owner-scoped
+  /// `get_my_current_pickup_contact` RPC when the page reads live; injected by
+  /// tests.
+  final Future<PickupContact> Function(String route, String task)?
+  contactLoader;
+
+  /// Opens the dialer for the contact's Call action (tests inject a fake).
+  final PickupDialer? dialer;
 
   /// Reconciliation reads/submissions for "View Reconciliation". Defaults to
   /// the live participant-scoped repository; injected only by tests.
@@ -1269,30 +1288,61 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   bool _resolutionClaimsVerified = false;
   Future<Map<String, Map<String, dynamic>>>? _stopDescriptions;
   Timer? _privateLocationExpiry;
+
+  /// Contact of the current pickup (memory only), and the stop it belongs to.
+  /// Cleared whenever the route read is refreshed, invalidated or redacted.
+  Future<PickupContact>? _contact;
+  String? _contactTaskId;
+  Timer? _contactExpiry;
+  static const _leaseSafetyMargin = Duration(seconds: 2);
   late final _executor = RouteExecutionController(repository);
   late final _checkpointRepository = ClaimCoordinationRepository(
     rpc: (name, params) => repository.coordinationRpc(name, params),
     identity: () => repository.identity,
   );
+  Future<PickupContact> Function(String, String)? get _contactLoader =>
+      widget.contactLoader ??
+      (widget.repository == null ? repository.currentPickupContact : null);
+
+  void _clearContact() {
+    _contactExpiry?.cancel();
+    _contactExpiry = null;
+    _contact = null;
+    _contactTaskId = null;
+  }
+
+  @override
+  void invalidate() {
+    _clearContact();
+    super.invalidate();
+  }
+
   @override
   Future<Object?> fetch() async {
+    // Never show a contact from an earlier read while this one is pending or
+    // if it fails.
+    _clearContact();
     final pendingClose = await repository.pendingMixedRouteClosure(
       widget.routeId,
     );
     final route = await repository.detail(widget.routeId);
     List<Map<String, dynamic>> claims = [];
     bool claimsVerified = false;
+    // Account for the time spent fetching claims and reconciling the route.
+    final claimReadAge = Stopwatch()..start();
     try {
       claims = await repository.claimedPickups();
       claimsVerified = true;
     } catch (_) {
       // Missing evidence is never permission to release or start a pickup.
     }
+    final execution = await _executor.reconcile(widget.routeId, route);
     return {
       'route': route,
       'resolution_claims': claims,
       'resolution_claims_verified': claimsVerified,
-      'execution': await _executor.reconcile(widget.routeId, route),
+      'execution': execution,
+      'claim_read_age': claimReadAge.elapsed,
       'pending_mixed_close_request': pendingClose,
     };
   }
@@ -1332,8 +1382,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
       stops.add(stop);
     }
     if (nextExpiryDelay != null) {
-      const safetyMargin = Duration(seconds: 2);
-      if (nextExpiryDelay <= safetyMargin) {
+      if (nextExpiryDelay <= _leaseSafetyMargin) {
         // If the valid response is already near lease expiry, hide direct
         // locations now and refresh after its server-derived remaining time.
         for (final stop in stops) {
@@ -1347,7 +1396,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         _privateLocationExpiry = Timer(delay, () => unawaited(reload()));
       } else {
         _privateLocationExpiry = Timer(
-          nextExpiryDelay - safetyMargin,
+          nextExpiryDelay - _leaseSafetyMargin,
           _expirePrivateLocations,
         );
       }
@@ -1368,6 +1417,28 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
             _resolutionClaims,
           )
         : null;
+    // Contact only for the current, authorized, dispatched pickup.
+    final contactStop = pickupContactStop(_route);
+    final contactClaim = claimsById[contactStop?['claim_id']?.toString()];
+    final remaining = contactClaim?.canComplete == true
+        ? contactClaim!.leaseExpiresAt!.difference(contactClaim.serverNow!) -
+              (data['claim_read_age'] as Duration)
+        : Duration.zero;
+    final loader = _contactLoader;
+    if (contactStop == null ||
+        loader == null ||
+        remaining <= _leaseSafetyMargin) {
+      _clearContact();
+    } else {
+      final task = contactStop['task_id'] as String;
+      _contactTaskId = task;
+      _contact = loader(widget.routeId, task)..ignore();
+      // Hub contacts also need a lease deadline, independent of the route's
+      // freshness timer and the direct pickup location timer.
+      _contactExpiry = Timer(remaining - _leaseSafetyMargin, () {
+        if (mounted) setState(_clearContact);
+      });
+    }
   }
 
   static void _redactPrivateStopLocation(Map<String, dynamic> stop) {
@@ -1382,6 +1453,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   void _expirePrivateLocations() {
     if (!mounted || _route == null) return;
     setState(() {
+      _clearContact();
       _route = {
         ..._route!,
         'stops': [
@@ -1409,6 +1481,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   void clearSessionData() {
     _privateLocationExpiry?.cancel();
     _privateLocationExpiry = null;
+    _clearContact();
     _route = null;
     _execution = {};
     _pendingMixedCloseRequest = null;
@@ -1420,6 +1493,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   @override
   void dispose() {
     _privateLocationExpiry?.cancel();
+    _clearContact();
     super.dispose();
   }
 
@@ -1698,6 +1772,21 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         if (stop['pickup_address'] != null) ...[
           const SizedBox(height: 8),
           Text(routeDisplayAddress(stop['pickup_address'])),
+        ],
+        if (_contact != null &&
+            fresh &&
+            stop['task_id'] == _contactTaskId &&
+            stop['task_id'] == current?['task_id']) ...[
+          const SizedBox(height: 8),
+          FutureBuilder<PickupContact>(
+            key: ValueKey('pickup-contact-${stop['task_id']}'),
+            future: _contact,
+            builder: (context, snapshot) => PickupContactPanel(
+              sourceType: stop['source_type'] as String?,
+              contact: snapshot,
+              dialer: widget.dialer ?? openPickupDialer,
+            ),
+          ),
         ],
         const SizedBox(height: 8),
         ?_stopNotice(

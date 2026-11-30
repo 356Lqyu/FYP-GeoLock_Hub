@@ -1,12 +1,16 @@
 // Synthetic protected-read responses only; no Supabase connection or writes.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
+import 'package:geolock_hub_app/ui/pickup_type_badge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
 import 'package:geolock_hub_app/routing/ngo_routing_repository.dart';
 import 'package:geolock_hub_app/routing/other_claimed_pickups.dart';
 
 const _now = '2026-11-28T19:37:00Z'; // 03:37 MYT
+const _v3 = 'HUB_OPERATING_HOURS_DIRECT_0900_1800';
+const _v4 = 'HUB_OPERATING_HOURS_DIRECT_0900_2100';
 
 Map<String, dynamic> card(
   String id, {
@@ -43,6 +47,7 @@ Map<String, dynamic> overview(List<Map<String, dynamic>> eligible) => {
   'contract': 'geolock.ngo-routing.v1',
   'ngo_id': 'ngo',
   'policy_id': 'policy',
+  'pickup_time_rule': _v4,
   'authorization_enforced': true,
   'eligible_tasks': eligible,
   'routes': [],
@@ -167,18 +172,31 @@ void main() {
         ],
         routeDetails: const [],
       );
-      expect(otherClaimedPickupHours(household), '09:00–18:00 MYT');
-      expect(otherClaimedPickupHours(hub), 'Hub operating hours');
+      expect(otherClaimedPickupHours(household, _v3), '09:00–18:00 MYT');
+      expect(otherClaimedPickupHours(household, _v4), '09:00–21:00 MYT');
+      expect(
+        otherClaimedPickupHours(household, null),
+        'Check pickup availability',
+      );
+      expect(otherClaimedPickupHours(hub, _v3), 'Hub operating hours');
+      expect(otherClaimedPickupHours(hub, _v4), 'Hub operating hours');
     });
   });
 
   testWidgets('eligible tasks only: no other section, Generate enabled', (
     tester,
   ) async {
-    final backend = Backend(eligible: [task('c0', 'Rice')], cards: [card('c0', title: 'Rice')]);
+    final backend = Backend(
+      eligible: [task('c0', 'Rice')],
+      cards: [card('c0', title: 'Rice')],
+    );
     await open(tester, backend);
     expect(find.text('Eligible claimed pickup tasks'), findsOneWidget);
     expect(find.text('Rice'), findsOneWidget);
+    expect(
+      find.widgetWithText(PickupTypeBadge, 'Direct Pickup'),
+      findsOneWidget,
+    );
     expect(find.text('Not currently plannable'), findsNothing);
     await selectVan(tester);
     expect(generate(tester), isNotNull);
@@ -202,9 +220,9 @@ void main() {
         'Active',
         'Confirmed',
         'Lease expires',
-        '29 Nov 2026, 09:37 MYT',
+        mytTimestamp('2026-11-29T01:37:00Z')!,
         'Pickup hours',
-        '09:00–18:00 MYT',
+        '09:00–21:00 MYT',
       ]) {
         expect(field(value), findsOneWidget);
       }

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:geolock_hub_app/routing/ngo_routing_repository.dart';
+import 'package:geolock_hub_app/ui/pickup_type_badge.dart';
 import 'package:geolock_hub_app/routing/ngo_fleet_page.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
 import 'package:geolock_hub_app/routing/pickup_identity.dart';
@@ -146,14 +147,15 @@ void main() {
         _ => fail('Unexpected RPC: $name'),
       },
     );
-    await tester.pumpWidget(
-      MaterialApp(home: NgoRoutesPage(repository: repo)),
-    );
+    await tester.pumpWidget(MaterialApp(home: NgoRoutesPage(repository: repo)));
     await tester.pumpAndSettle();
     expect(find.text('Community Hub Batch'), findsOneWidget);
     expect(find.text('LS-A172C340'), findsOneWidget);
     expect(find.text('7.5 kg'), findsOneWidget);
-    expect(find.text('Hub Collection'), findsOneWidget);
+    expect(
+      find.widgetWithText(PickupTypeBadge, 'Hub Collection'),
+      findsOneWidget,
+    );
     expect(find.byType(PickupThumbnail), findsOneWidget);
     expect(photoRequests, [path]);
     expect(detailRequests, ['synthetic-claim']);

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
+import 'package:geolock_hub_app/ui/pickup_type_badge.dart';
 import 'package:geolock_hub_app/claim_request.dart';
 import 'package:geolock_hub_app/dashboard_pages.dart';
 import 'package:geolock_hub_app/donation_pages.dart';
@@ -409,10 +411,27 @@ void main() {
       String label,
       String title,
     ) {
-      final badge = find.text(label);
+      final badge = find.widgetWithText(PickupTypeBadge, label);
+      final text = find.descendant(of: badge, matching: find.text(label));
+      final background = tester.widget<DecoratedBox>(
+        find.descendant(of: badge, matching: find.byType(DecoratedBox)),
+      );
+      final decoration = background.decoration as BoxDecoration;
+      final isHub = label == 'Hub Collection';
+      expect(
+        decoration.color,
+        isHub ? const Color(0xfffff5df) : const Color(0xffe4f2ed),
+      );
+      expect(decoration.borderRadius, BorderRadius.circular(12));
+      final style = tester.widget<Text>(text).style!;
+      expect(
+        style.color,
+        isHub ? const Color(0xff795000) : const Color(0xff215b47),
+      );
+      expect(style.fontWeight, FontWeight.w600);
       expect(badge, findsOneWidget);
       final card = find.ancestor(of: badge, matching: find.byType(Card));
-      final badgeRect = tester.getRect(badge);
+      final badgeRect = tester.getRect(text);
       expect(badgeRect.center.dx, greaterThan(tester.getCenter(card).dx));
       final titleRect = tester.getRect(find.text(title));
       expect(badgeRect.top, closeTo(titleRect.top, 6));
@@ -432,9 +451,9 @@ void main() {
       expect(find.text('8'), findsOneWidget);
       expect(find.text('17'), findsOneWidget);
       expect(find.text('Listing created'), findsNWidgets(2));
-      expect(find.text('17/10/2026'), findsOneWidget);
-      expect(find.text('18/10/2026'), findsOneWidget);
-      expect(find.text('1/9/2026'), findsNothing);
+      expect(find.text(mytTimestamp('2026-10-17T09:00:00Z')!), findsOneWidget);
+      expect(find.text(mytTimestamp('2026-10-18T09:00:00Z')!), findsOneWidget);
+      expect(find.text(mytTimestamp('2026-09-01T09:00:00Z')!), findsNothing);
       expect(find.text('Published'), findsNothing);
       expect(find.text('Item quantity'), findsNothing);
       final titleBottom = tester.getBottomLeft(find.text('Rice bags')).dy;
@@ -575,45 +594,49 @@ void main() {
       },
     );
 
-    testWidgets('ready eligible card separates metrics and hides routine notices', (
-      tester,
-    ) async {
-      await pumpNarrow(
-        tester,
-        Scaffold(
-          body: ListView(
-            children: [
-              EligibleListingCard(
-                listing: {
-                  ...direct,
-                  'listing_weight_kg': 12345.67,
-                  'distance_m': 123456789,
-                },
-                capabilityReady: true,
-                onOpen: () {},
-              ),
-            ],
+    testWidgets(
+      'ready eligible card separates metrics and hides routine notices',
+      (tester) async {
+        await pumpNarrow(
+          tester,
+          Scaffold(
+            body: ListView(
+              children: [
+                EligibleListingCard(
+                  listing: {
+                    ...direct,
+                    'listing_weight_kg': 12345.67,
+                    'distance_m': 123456789,
+                  },
+                  capabilityReady: true,
+                  onOpen: () {},
+                ),
+              ],
+            ),
           ),
-        ),
-      );
+        );
 
-      final weight = find.text('12345.67 kg');
-      final distance = find.text('123456.8 km by road');
-      expect(weight, findsOneWidget);
-      expect(distance, findsOneWidget);
-      expect(
-        tester.getTopLeft(distance).dx,
-        greaterThan(tester.getTopLeft(weight).dx),
-      );
-      expect(find.text('17/10/2026'), findsOneWidget);
-      expect(find.textContaining('Road route ready'), findsNothing);
-      expect(
-        find.textContaining('The database rechecks eligibility'),
-        findsNothing,
-      );
-      expect(find.textContaining('claiming unavailable'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
+        final weight = find.text('12345.67 kg');
+        final distance = find.text('123456.8 km by road');
+        expect(weight, findsOneWidget);
+        expect(distance, findsOneWidget);
+        expect(
+          tester.getTopLeft(distance).dx,
+          greaterThan(tester.getTopLeft(weight).dx),
+        );
+        expect(
+          find.text(mytTimestamp('2026-10-17T09:00:00Z')!),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Road route ready'), findsNothing);
+        expect(
+          find.textContaining('The database rechecks eligibility'),
+          findsNothing,
+        );
+        expect(find.textContaining('claiming unavailable'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   testWidgets(

@@ -29,6 +29,7 @@ import 'hub_admin/hub_service_rules_page.dart';
 import 'hub_admin/hub_widgets.dart';
 import 'ui/donation_card_content.dart';
 import 'ui/geolock_role_style.dart';
+import 'ui/myt_timestamp.dart';
 
 const _mint = Color(0xffedfbf7);
 const _green = Color(0xff2f806c);
@@ -2810,13 +2811,7 @@ String _profileInitials(String name) {
   return initials.isEmpty ? '?' : initials;
 }
 
-String _profileDate(Object? value) {
-  final parsed = value == null ? null : DateTime.tryParse(value.toString());
-  if (parsed == null) return 'Not available';
-  final local = parsed.toLocal();
-  return '${local.day.toString().padLeft(2, '0')}/'
-      '${local.month.toString().padLeft(2, '0')}/${local.year}';
-}
+String _profileDate(Object? value) => mytTimestamp(value) ?? 'Not available';
 
 class _DonorEditProfileDialog extends StatefulWidget {
   const _DonorEditProfileDialog({

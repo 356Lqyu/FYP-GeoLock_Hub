@@ -41,9 +41,8 @@ String pickupWindowUnavailableMessage(String? sourceType) =>
     sourceType == 'HUB_BATCH'
     ? 'This community hub is not available for pickup within the current '
           'claim period. Please try claiming closer to its operating hours.'
-    : 'Household pickups are allowed from 9:00 AM to 6:00 PM. This donation '
-          'cannot be collected within the current claim period. Please try '
-          'claiming it closer to pickup hours.';
+    : 'This household pickup cannot finish within the permitted hours before '
+          'the claim would expire. Try claiming closer to pickup hours.';
 
 String claimRejectionMessage(String? reason) => switch (reason) {
   'CLAIM_CONFLICT' => 'This listing is no longer available to claim.',

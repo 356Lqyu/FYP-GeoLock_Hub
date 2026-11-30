@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'myt_timestamp.dart';
+
 class DonationCardContent extends StatelessWidget {
   const DonationCardContent({
     super.key,
@@ -94,9 +96,5 @@ class DonationFactGrid extends StatelessWidget {
   }
 }
 
-String donationCardDate(Object? date) {
-  final parsed = DateTime.tryParse('$date');
-  return parsed == null
-      ? 'Date unavailable'
-      : '${parsed.day}/${parsed.month}/${parsed.year}';
-}
+String donationCardDate(Object? date) =>
+    mytTimestamp(date) ?? 'Date unavailable';

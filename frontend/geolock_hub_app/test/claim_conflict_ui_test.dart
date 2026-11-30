@@ -136,9 +136,8 @@ void main() {
       expect(find.text('Pickup not available yet'), findsOneWidget);
       expect(
         find.text(
-          'Household pickups are allowed from 9:00 AM to 6:00 PM. This '
-          'donation cannot be collected within the current claim period. '
-          'Please try claiming it closer to pickup hours.',
+          'This household pickup cannot finish within the permitted hours '
+          'before the claim would expire. Try claiming closer to pickup hours.',
         ),
         findsOneWidget,
       );
@@ -179,7 +178,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.textContaining('Household pickups'), findsNothing);
+      expect(find.textContaining('This household pickup'), findsNothing);
       await t.tap(find.text('OK'));
       await t.pumpAndSettle();
       expect(enabled(t), isTrue);
@@ -346,7 +345,12 @@ void main() {
     ]) {
       final titleFinder = find.text(title);
       await tester.scrollUntilVisible(titleFinder, 200);
-      final tile = find.ancestor(of: titleFinder, matching: find.byType(ListTile));
+      final tile = find.ancestor(
+        of: titleFinder,
+        matching: find.byType(ExpansionTile),
+      );
+      await tester.tap(titleFinder);
+      await tester.pumpAndSettle();
       expect(
         find.descendant(
           of: tile,

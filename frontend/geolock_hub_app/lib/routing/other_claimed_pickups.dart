@@ -44,11 +44,16 @@ List<ClaimCard> otherClaimedPickups({
 
 /// General pickup hours. The claim-card read provides neither the exact hub
 /// window nor a reason why an individual pickup was excluded.
-String otherClaimedPickupHours(ClaimCard card) => switch (card.sourceType) {
-  'DIRECT_DONATION' => '09:00–18:00 MYT',
-  'HUB_BATCH' => 'Hub operating hours',
-  _ => 'Unavailable',
-};
+String otherClaimedPickupHours(ClaimCard card, Object? pickupTimeRule) =>
+    switch (card.sourceType) {
+      'DIRECT_DONATION' => switch (pickupTimeRule) {
+        'HUB_OPERATING_HOURS_DIRECT_0900_1800' => '09:00–18:00 MYT',
+        'HUB_OPERATING_HOURS_DIRECT_0900_2100' => '09:00–21:00 MYT',
+        _ => 'Check pickup availability',
+      },
+      'HUB_BATCH' => 'Hub operating hours',
+      _ => 'Unavailable',
+    };
 
 String otherClaimedPickupType(ClaimCard card) => switch (card.sourceType) {
   'DIRECT_DONATION' => 'Household pickup',

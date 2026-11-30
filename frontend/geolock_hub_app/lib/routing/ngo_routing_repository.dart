@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../claim_card.dart';
 import '../supabase_config.dart';
+import 'pickup_contact.dart';
 import 'routing_worker_client.dart';
 import 'routing_feedback.dart';
 
@@ -774,6 +775,24 @@ class NgoRoutingRepository {
     return result;
   }
 
+  /// Contact of the route's current pickup: the donor (household) or the
+  /// community hub (hub batch). The database decides who may see it; any
+  /// refusal throws. Memory only: never stored.
+  Future<PickupContact> currentPickupContact(String route, String task) async {
+    final rows = routingRows(
+      await _call('get_my_current_pickup_contact', {
+        'p_route': route,
+        'p_task': task,
+      }),
+    );
+    if (rows.length != 1 || rows.single['task_id'] != task) {
+      throw const FormatException(
+        'Pickup contact did not match the current stop.',
+      );
+    }
+    return PickupContact.fromRow(rows.single);
+  }
+
   Map<String, dynamic> _owned(Object? value, String owner) {
     final row = routingObject(value);
     if ((!row.containsKey('ngo_id') && !row.containsKey('ngo_user_id')) ||
@@ -1167,9 +1186,11 @@ class NgoRoutingRepository {
     }
     final previous = await pendingPlanning();
     if (previous.isNotEmpty &&
-        {'rejected', 'candidate_ready', 'infeasible'}.contains(
-          previous['status'],
-        )) {
+        {
+          'rejected',
+          'candidate_ready',
+          'infeasible',
+        }.contains(previous['status'])) {
       // Archives the finished advisory request locally; nothing is sent.
       await clearFinishedPlanning();
     }
@@ -1307,7 +1328,9 @@ class NgoRoutingRepository {
     }
     final request = saved ?? const Uuid().v4();
     if (identity != owner || !await prefs.setString(key, request)) {
-      throw StateError('Cannot preserve the route start request. Nothing sent.');
+      throw StateError(
+        'Cannot preserve the route start request. Nothing sent.',
+      );
     }
     try {
       final receipt = _acceptStart(

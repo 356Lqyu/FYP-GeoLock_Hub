@@ -11,8 +11,8 @@ import copy
 import json
 import unittest
 
-from backend.routing.contract import ContractError
-from backend.routing.snapshot import (PICKUP_TIME_RULE, permitted_pickup_interval, prepare_bundle,
+from backend.routing.contract import ContractError, PER_TASK_LEASE_ADMISSION
+from backend.routing.snapshot import (PICKUP_TIME_RULE, PICKUP_TIME_RULE_2100, permitted_pickup_interval, prepare_bundle,
                                       solve_bundle, validate_work_item)
 from backend.routing.tests.test_snapshot import synthetic_bundle
 
@@ -47,6 +47,18 @@ class SharedCaseTests(unittest.TestCase):
                 else:
                     self.assertEqual(got, (ts(c['expected'][0]), ts(c['expected'][1])))
                     self.assertGreaterEqual((got[1] - got[0]).total_seconds(), c['service_minutes'] * 60)
+
+    def test_v4_household_completion_boundary_and_myt_date(self):
+        end = ts('2026-12-01T14:00:00+00:00')
+        for start, fits in [('12:50:00', True), ('12:50:00.000001', False), ('13:00:00', False)]:
+            with self.subTest(start=start):
+                cut = ts(f'2026-12-01T{start}+00:00')
+                got = permitted_pickup_interval(True, None, cut, end, 10, pickup_rule=PICKUP_TIME_RULE_2100)
+                self.assertEqual(got, (cut, ts('2026-12-01T13:00:00+00:00')) if fits else None)
+        cut = ts('2026-12-01T22:00:00+00:00')  # 06:00 the next day in MYT
+        self.assertEqual(permitted_pickup_interval(True, None, cut, cut + timedelta(hours=4), 10,
+                                                   pickup_rule=PICKUP_TIME_RULE_2100),
+                         (ts('2026-12-02T01:00:00+00:00'), ts('2026-12-02T02:00:00+00:00')))
 
 
 class SnapshotRuleTests(unittest.TestCase):
@@ -114,6 +126,33 @@ class SnapshotRuleTests(unittest.TestCase):
         for o in work['snapshot']['body']['observations']:
             if o['hub'] is not None:
                 o['hub']['operating_hours'] = {'sat': [{'open': '10:00', 'close': '10:05'}]}
+        with self.assertRaises(ContractError):
+            validate_work_item(work, validator_build='unit')
+
+    def test_v4_late_household_candidate_validates_but_v3_excludes_it(self):
+        b = with_rule(self.bundle, {'sat': [{'open': '17:00', 'close': '18:00'}]})
+        snapshot = b['snapshot']
+        snapshot['cutoff'] = '2026-10-24T12:46:00+00:00'  # 4 minutes to pickup + 10 minutes service
+        snapshot['sealed_at'] = snapshot['cutoff']
+        policy = snapshot['body']['policy']
+        policy.update(direct_service_minutes=10, hub_service_minutes=15, dispatch_margin_minutes=15,
+                      lease_admission=PER_TASK_LEASE_ADMISSION)
+        for obs in snapshot['body']['observations']:
+            obs['lease']['issued_at'] = '2026-10-24T09:00:00+00:00'
+            obs['lease']['expires_at'] = '2026-10-24T15:00:00+00:00'
+            for donation in obs['donations']:
+                donation['availability_end'] = None
+        self.assertEqual(scenario(b)['admitted_task_ids'], [])
+
+        policy['pickup_time_rule'] = PICKUP_TIME_RULE_2100
+        self.assertEqual(scenario(b)['admitted_task_ids'], ['TOY-DIRECT'])
+        plan = solve_bundle(b).proposed_candidate
+        stop, = plan.routes[0].stops
+        self.assertEqual(stop.departure_us, 14 * 60_000_000)
+        work = dict(**copy.deepcopy(b), candidate=dict(snapshot_id='SYNTHETIC-SNAPSHOT', digest='c' * 64,
+                                                      body=dict(plan=asdict(plan))))
+        validate_work_item(work, validator_build='unit')
+        work['snapshot']['body']['policy']['pickup_time_rule'] = PICKUP_TIME_RULE
         with self.assertRaises(ContractError):
             validate_work_item(work, validator_build='unit')
 

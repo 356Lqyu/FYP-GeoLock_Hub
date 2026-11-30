@@ -1,6 +1,7 @@
 // Offline presentation and protected-action gates only; no live Supabase calls.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/route_display_formatters.dart';
@@ -97,13 +98,19 @@ void main() {
   test('MYT handles day/year rollover and explicit non-UTC offsets', () {
     expect(
       routeMytTime('2026-10-28T16:51:13.945122Z'),
-      '29 Oct 2026, 00:51 MYT',
+      mytTimestamp('2026-10-28T16:51:00Z')!,
     );
-    expect(routeMytTime('2026-12-31T18:15:00Z'), '1 Jan 2027, 02:15 MYT');
-    expect(routeMytTime('2026-10-28T18:51:13+02:00'), '29 Oct 2026, 00:51 MYT');
+    expect(
+      routeMytTime('2026-12-31T18:15:00Z'),
+      mytTimestamp('2026-12-31T18:15:00Z')!,
+    );
+    expect(
+      routeMytTime('2026-10-28T18:51:13+02:00'),
+      mytTimestamp('2026-10-28T16:51:00Z')!,
+    );
     expect(
       routeMytTime(DateTime.utc(2026, 10, 28, 16, 51)),
-      '29 Oct 2026, 00:51 MYT',
+      mytTimestamp('2026-10-28T16:51:00Z')!,
     );
   });
   test('null and ambiguous times do not depend on the phone timezone', () {
@@ -206,7 +213,7 @@ void main() {
         'Estimated duration',
         '44.41 min',
         'Planned departure',
-        '29 Oct 2026, 00:51 MYT',
+        mytTimestamp('2026-10-28T16:51:00Z')!,
         'Actual pickup start',
         'Not started',
       ]) {
@@ -215,7 +222,10 @@ void main() {
           findsOneWidget,
         );
       }
-      expect(find.textContaining('29 Oct 2026, 01:02 MYT'), findsOneWidget);
+      expect(
+        find.textContaining(mytTimestamp('2026-10-28T17:02:00Z')!),
+        findsOneWidget,
+      );
       expect(
         find.text('Road geometry unavailable - markers only.'),
         findsOneWidget,
@@ -299,7 +309,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('29 Oct 2026, 01:00 MYT'), findsOneWidget);
+      expect(find.text(mytTimestamp('2026-10-28T17:00:00Z')!), findsOneWidget);
       final button = tester.widget<FilledButton>(
         find.widgetWithText(FilledButton, 'Complete pickup').first,
       );

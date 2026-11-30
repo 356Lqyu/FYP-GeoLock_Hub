@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/route_card_view.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
@@ -333,7 +334,10 @@ void main() {
             ),
           ),
         );
-        expect(find.textContaining('1 Jan 2027, 02:15 MYT'), findsOneWidget);
+        expect(
+          find.textContaining(mytTimestamp('2026-12-31T18:15:00Z')!),
+          findsOneWidget,
+        );
       }
     });
   }
