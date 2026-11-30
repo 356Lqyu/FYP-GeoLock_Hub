@@ -351,15 +351,27 @@ void main() {
     testWidgets(
       'dispatched pickup needing reconciliation blocks the next stop and opens reconciliation',
       (tester) async {
-        final b = DetailBackend({
-          ...startedRoute([
-            stop(0, {'task_status': 'COLLECTED'}),
-            stop(1, {'task_status': 'DISPATCHED', 'needs_reconciliation': true}),
-            stop(2, {'task_status': 'PLANNED'}),
-          ]),
-          'dispatch_block_reason': 'PREVIOUS_PICKUP_UNRESOLVED',
-          'next_executable_task_id': 'task-2',
-        });
+        final b = DetailBackend(
+          {
+            ...startedRoute([
+              stop(0, {'task_status': 'COLLECTED'}),
+              stop(1, {
+                'task_status': 'DISPATCHED',
+                'needs_reconciliation': true,
+              }),
+              stop(2, {'task_status': 'PLANNED'}),
+            ]),
+            'dispatch_block_reason': 'PREVIOUS_PICKUP_UNRESOLVED',
+            'next_executable_task_id': 'task-2',
+          },
+          cards: [
+            {
+              'claim_id': 'claim-1',
+              'claim_status': 'RECONCILIATION_REQUIRED',
+              'lease_is_expired': true,
+            },
+          ],
+        );
         final coordinationCalls = <String>[];
         final coordination = ClaimCoordinationRepository(
           identity: () => 'synthetic-ngo',
@@ -377,14 +389,16 @@ void main() {
         );
         expect(find.text('Stop 2 — Reconciliation required'), findsNothing);
         expect(
-          find.textContaining("lease expired after dispatch"),
+          find.text(
+            'The claim expired during pickup. Resolve the handover before continuing this route.',
+          ),
           findsOneWidget,
         );
-        expect(find.byKey(const Key('stop-reconciliation-blocks-next')), findsOneWidget);
+        expect(find.byKey(const Key('dispatch-block-reason')), findsNothing);
         expect(find.text('Next pickup — blocked'), findsOneWidget);
         expect(
           find.textContaining('stays blocked until it is resolved'),
-          findsOneWidget,
+          findsNothing,
         );
         expect(find.text('Start Route'), findsNothing);
         final readsBefore = b.routeReads;
@@ -394,8 +408,14 @@ void main() {
         await tester.tap(view);
         await tester.pumpAndSettle();
         expect(find.text('Stop 2 reconciliation'), findsOneWidget);
-        expect(find.byKey(const Key('reconciliation-route-notice')), findsOneWidget);
-        expect(find.text(GeoLockStatusText.awaitingCounterpart), findsOneWidget);
+        expect(
+          find.byKey(const Key('reconciliation-route-notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(GeoLockStatusText.awaitingCounterpart),
+          findsOneWidget,
+        );
         expect(find.text('Your statement'), findsOneWidget);
         expect(find.text('Submitted'), findsOneWidget);
         expect(find.text('Donor statement'), findsOneWidget);
@@ -403,7 +423,11 @@ void main() {
         expect(coordinationCalls, ['get_my_claim_coordination']);
         await tester.pageBack();
         await tester.pumpAndSettle();
-        expect(b.routeReads, greaterThan(readsBefore), reason: 'authoritative reload');
+        expect(
+          b.routeReads,
+          greaterThan(readsBefore),
+          reason: 'authoritative reload',
+        );
         expect(b.calls, isNot(contains('start_pickup')));
         await tester.pumpWidget(const SizedBox());
       },

@@ -32,15 +32,15 @@ String? routingFailureMessage(String? code) => switch (code) {
   'RESERVED_TASK_REQUIRES_RECONCILIATION' ||
   'STARTED_ROUTE_REQUIRES_RECONCILIATION' ||
   'RECONCILIATION_REQUIRED' =>
-    'This pickup requires reconciliation. Keep the existing route and contact the coordinator.',
+    'This pickup requires reconciliation. Keep the existing route and review the handover.',
   'VALIDATED_FEASIBLE_PLAN_REQUIRED' ||
   'AUTHORIZATION_RECEIPT_CONFLICT' ||
   'REQUEST_CONFLICT' =>
     'Route authorization was not confirmed. Preserve the saved request and check its outcome.',
   'COMBINED_WORKFLOW_DISABLED' =>
-    'Automatic route authorization is not enabled by the coordinator. No new planning request was sent.',
+    'Automatic route authorization is disabled. No new planning request was sent.',
   'AUTOMATIC_AUTHORIZATION_CONTRACT_UNAVAILABLE' =>
-    'Automatic route authorization is unavailable. Review the saved request with the coordinator.',
+    'Automatic route authorization is unavailable. Review the saved request in Route Support.',
   'CANDIDATE_DEADLINE_PASSED' =>
     'A claim in this route no longer has enough time left for its pickup. Nothing was reserved; generate a new route.',
   'STOP_LEASE_INSUFFICIENT' =>
@@ -56,7 +56,7 @@ String? routingFailureMessage(String? code) => switch (code) {
   'LEASE_EXPIRED_RECOVERY_REQUIRED' =>
     'This claim has expired. It will be released automatically by recovery; refresh shortly.',
   'DETACH_REQUIRES_PER_TASK_POLICY' =>
-    'This older route cannot remove individual pickups. Follow the route or contact the coordinator.',
+    'This older route cannot remove individual pickups. Review the route before continuing.',
   'ROUTE_NOT_ACTIVE' || 'STOP_NOT_ON_ROUTE' =>
     'This route or pickup is no longer active. Refresh your routes.',
   'STOP_DETACH_OUTCOME_UNKNOWN' =>
@@ -89,7 +89,7 @@ String claimLeaseMessage(
   }
   if (claim['claim_status'] == 'RECONCILIATION_REQUIRED' ||
       claim['lease_status'] == 'RECONCILIATION_REQUIRED') {
-    return 'Reconciliation required. Contact the coordinator; do not start another route.';
+    return 'Reconciliation required. Review the handover before planning again.';
   }
   final serverNow = DateTime.tryParse('${claim['server_now'] ?? ''}');
   final expiry = DateTime.tryParse('${claim['lease_expires_at'] ?? ''}');
@@ -252,18 +252,20 @@ String stopInfeasibleMessage(
   Object? reason, {
   bool started = false,
   bool canRemove = false,
+  bool canComplete = false,
 }) {
   if (started) {
-    return switch (reason) {
+    final message = switch (reason) {
       'LEASE' =>
-        'This pickup may not finish before its claim deadline (with the 15-minute margin). Complete it as soon as you can.',
+        'This pickup may not finish before its claim deadline (with the 15-minute margin).',
       'SERVICE_WINDOW' =>
-        'This pickup may not finish inside the allowed pickup window. Complete it as soon as you can.',
-      'SOURCE_STALE' =>
-        'This donation or claim changed after planning. If you collected the items, complete the pickup; otherwise ask the coordinator to review it.',
-      _ =>
-        'This pickup may not go as planned. Complete it if you collected the items.',
+        'This pickup may not finish inside the allowed pickup window.',
+      'SOURCE_STALE' => 'This donation or claim changed after planning.',
+      _ => 'This pickup may not go as planned.',
     };
+    return canComplete
+        ? '$message If you collected the items, complete the pickup.'
+        : message;
   }
   final base = switch (reason) {
     'LEASE' =>

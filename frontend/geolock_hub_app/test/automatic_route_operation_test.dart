@@ -655,6 +655,12 @@ void main() {
       );
       expect(b.startedClaims, isEmpty, reason: 'app never starts stop 1');
       expect(find.text('Route details'), findsOneWidget);
+      expect(
+        find.text(
+          'Route started. Complete the current pickup after collection.',
+        ),
+        findsNothing,
+      );
       expect(find.byKey(const Key('start-route')), findsNothing);
 
       // 5. Complete stop 1 → stop 2 starts automatically (Start consent kept).

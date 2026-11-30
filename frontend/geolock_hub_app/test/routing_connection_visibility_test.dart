@@ -10,6 +10,102 @@ import 'package:geolock_hub_app/routing/routing_worker_client.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  for (final pending in [false, true]) {
+    for (final offline in [false, true]) {
+      testWidgets(
+        'one support entry with pending=$pending and offline=$offline',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(320, 900));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          if (pending) {
+            SharedPreferences.setMockInitialValues({
+              'ngo_planning_request_synthetic-ngo':
+                  '{"status":"pending","request_id":"saved","snapshot_id":"snapshot"}',
+            });
+          }
+          var unavailable = offline;
+          var checks = 0;
+          final repo = NgoRoutingRepository(
+            identity: () => 'synthetic-ngo',
+            rpc: (name, _) async => switch (name) {
+              'list_my_vehicles' => {'vehicles': []},
+              'get_my_claim_cards_v2' => [],
+              'get_my_routing_overview' => {
+                'contract': 'geolock.ngo-routing.v1',
+                'ngo_id': 'synthetic-ngo',
+                'policy_id': 'policy',
+                'authorization_enforced': true,
+                'eligible_tasks': [],
+                'routes': [],
+              },
+              _ => fail('Unexpected RPC: $name'),
+            },
+            planner: (_) async => fail('Read-only refresh must not plan'),
+            plannerReady: () async {
+              checks++;
+              if (unavailable) throw StateError('Planner offline');
+            },
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(1.3)),
+                child: child!,
+              ),
+              home: NgoRoutesPage(repository: repo),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final banner = find.byKey(const Key('route-status-banner'));
+          final title = switch ((offline, pending)) {
+            (true, true) => 'Planner unavailable · route request pending',
+            (true, false) => 'Route planner unavailable',
+            (false, true) => 'Route request pending',
+            _ => null,
+          };
+          expect(banner, title == null ? findsNothing : findsOneWidget);
+          if (title != null) {
+            expect(find.text(title), findsOneWidget);
+            final action = find.byKey(const Key('route-status-support'));
+            final box = tester.getRect(banner);
+            final button = tester.getRect(action);
+            expect(box.right - button.right, lessThanOrEqualTo(20));
+            expect(box.bottom - button.bottom, lessThanOrEqualTo(20));
+            expect(
+              button.top,
+              greaterThan(tester.getBottomLeft(find.text(title)).dy),
+            );
+            expect(button.height, greaterThanOrEqualTo(48));
+            expect(
+              tester.getBottomLeft(banner).dy,
+              lessThan(tester.getTopLeft(find.text('Vehicles')).dy),
+            );
+          }
+          expect(find.byTooltip('Route support'), findsOneWidget);
+          if (offline) {
+            unavailable = false;
+            await tester.tap(find.byTooltip('Refresh routes'));
+            await tester.pumpAndSettle();
+            expect(checks, 2);
+            expect(banner, pending ? findsOneWidget : findsNothing);
+            expect(
+              find.text('Route request pending'),
+              pending ? findsOneWidget : findsNothing,
+            );
+          }
+          if (pending) {
+            expect((await repo.pendingPlanning())['request_id'], 'saved');
+            final generate = find.byKey(const Key('generate-route'));
+            expect(tester.widget<FilledButton>(generate).onPressed, isNull);
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
   testWidgets(
     'planner banner takes priority and clears after a successful support check',
     (tester) async {

@@ -466,7 +466,7 @@ void main() {
       await _reveal(tester, find.byKey(const Key('stop-infeasible-task-0')));
       expect(
         find.text(
-          'This pickup may not finish inside the allowed pickup window. Complete it as soon as you can.',
+          'This pickup may not finish inside the allowed pickup window. If you collected the items, complete the pickup.',
         ),
         findsOneWidget,
       );
