@@ -199,12 +199,19 @@ bool stopHasOpenReconciliation(Map<String, dynamic> stop) =>
         stop['deferred_for_reconciliation'] == true);
 
 /// Notice body for a stop with an opened reconciliation case.
-String stopReconciliationMessage(Map<String, dynamic> stop) {
+String stopReconciliationMessage(
+  Map<String, dynamic> stop, {
+  required bool leaseExpired,
+}) {
   if (stop['deferred_for_reconciliation'] == true) {
-    return 'This pickup was skipped and stays assigned until its reconciliation is resolved.';
+    return 'Skipped pickup. It stays assigned until reconciliation ends.';
   }
   if (stop['task_status'] == 'DISPATCHED') {
-    return "This pickup's lease expired after dispatch. The pickup must be resolved before the route can continue.";
+    return leaseExpired
+        ? 'The claim expired during pickup. Resolve the handover before continuing this route.'
+        : 'Resolve the handover before continuing this route.';
   }
-  return "This pickup's lease expired and it could not be released safely. It must be resolved through reconciliation.";
+  return leaseExpired
+      ? 'This claim expired and could not be released safely.'
+      : 'Review the handover for this pickup.';
 }

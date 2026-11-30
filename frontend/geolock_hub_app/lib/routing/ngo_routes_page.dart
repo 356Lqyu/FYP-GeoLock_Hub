@@ -50,7 +50,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   bool _checkingPlanner = false;
   int _plannerCheckVersion = 0;
   bool _generating = false;
-  final _planningFeedbackKey = GlobalKey();
+  final _routesScroll = ScrollController();
   bool _initialHealthChecked = false;
   // Option C: generated (advisory, attested) route held until Start Route.
   Map<String, dynamic>? _generated;
@@ -81,6 +81,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
             if (!mounted || repository.identity != owner) return;
             setState(() {
               _plannerCheckVersion++;
+              _checkingPlanner = false;
               _plannerConnection = message;
               _plannerConnectionFailed = failed;
             });
@@ -145,11 +146,14 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
 
   Future<void> _checkPlannerConnection() async {
     if (_checkingPlanner) return;
-    final version = _plannerCheckVersion;
+    final version = ++_plannerCheckVersion;
+    final owner = repository.identity;
     setState(() => _checkingPlanner = true);
     try {
       await repository.checkPlannerConnection();
-      if (mounted && version == _plannerCheckVersion) {
+      if (mounted &&
+          version == _plannerCheckVersion &&
+          repository.identity == owner) {
         setState(() {
           _plannerConnectionFailed = false;
           _plannerConnection =
@@ -157,14 +161,18 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
         });
       }
     } catch (e) {
-      if (mounted && version == _plannerCheckVersion) {
+      if (mounted &&
+          version == _plannerCheckVersion &&
+          repository.identity == owner) {
         setState(() {
           _plannerConnectionFailed = true;
           _plannerConnection = routingError(e);
         });
       }
     } finally {
-      if (mounted) setState(() => _checkingPlanner = false);
+      if (mounted && version == _plannerCheckVersion) {
+        setState(() => _checkingPlanner = false);
+      }
     }
   }
 
@@ -183,6 +191,9 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     _routeOperation = {};
     _plannerConnection = null;
     _plannerConnectionFailed = false;
+    _plannerCheckVersion++;
+    _checkingPlanner = false;
+    _initialHealthChecked = false;
     _clearGenerated();
 
     _selected.clear();
@@ -199,6 +210,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
 
   @override
   void dispose() {
+    _routesScroll.dispose();
     _validityTicker?.cancel();
     super.dispose();
   }
@@ -288,9 +300,12 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
 
   @override
   Future<Object?> fetch() async {
-    if (!_initialHealthChecked && repository.canCheckPlanner) {
+    if (repository.canCheckPlanner &&
+        !_checkingPlanner &&
+        (!_initialHealthChecked || _plannerConnectionFailed)) {
       _initialHealthChecked = true;
-      // Auth-free GET only. Opening this page never starts planning.
+      // Auth-free GET only. Refresh can clear stale offline evidence without
+      // touching the saved planning or authorization request.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _checkPlannerConnection();
       });
@@ -442,11 +457,16 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
         });
         if (error != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            final feedback = _planningFeedbackKey.currentContext;
             if (mounted &&
-                feedback != null &&
+                _routesScroll.hasClients &&
                 ModalRoute.of(context)?.isCurrent == true) {
-              unawaited(Scrollable.ensureVisible(feedback, alignment: 0.5));
+              unawaited(
+                _routesScroll.animateTo(
+                  0,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOut,
+                ),
+              );
             }
           });
         }
@@ -714,6 +734,31 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   bool get _canUseStatusActions =>
       !busy && !loading && !_generating && !_starting;
 
+  bool get _plannerUnavailable =>
+      _plannerConnectionFailed || !repository.planningConfigured;
+
+  bool get _pendingAuthorization => const {
+    'pending',
+    'authorization_unknown',
+  }.contains(_routeOperation['status']);
+
+  bool get _pendingRouteRequest =>
+      _pendingPlanning['status'] == 'pending' || _pendingAuthorization;
+
+  bool get _routeReadsFailed =>
+      _overview == null ||
+      _fleet == null ||
+      (!fresh && error != null && !_hasPlanningActionError);
+
+  bool get _showRouteStatus =>
+      !loading &&
+      (!busy || _generating || _starting) &&
+      (_routeReadsFailed ||
+          _plannerUnavailable ||
+          _pendingRouteRequest ||
+          _hasPlanningActionError ||
+          !fresh);
+
   Widget _routeStatusBanner(BuildContext context) {
     if (loading || (busy && !_generating && !_starting)) {
       return const Padding(
@@ -722,36 +767,57 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
         child: LinearProgressIndicator(semanticsLabel: 'Checking route setup'),
       );
     }
-    final (title, message, icon, tone, showRefresh) = switch ((
-      _overview == null ||
-          _fleet == null ||
-          (!fresh && error != null && !_hasPlanningActionError),
-      _plannerConnectionFailed || !repository.planningConfigured,
+    final pendingMessage = _routeOperation['status'] == 'authorization_unknown'
+        ? 'Route authorization is unconfirmed. Check the saved request before planning again.'
+        : 'Check the saved request before planning again.';
+    final (title, message, icon, tone) = switch ((
+      _plannerUnavailable,
+      _pendingRouteRequest,
     )) {
-      (true, _) => (
+      (true, true) => (
+        'Planner unavailable · route request pending',
+        pendingMessage,
+        Icons.cloud_off_outlined,
+        GeoTone.warning,
+      ),
+      (false, true) => (
+        'Route request pending',
+        pendingMessage,
+        Icons.info_outline,
+        GeoTone.info,
+      ),
+      _ when _routeReadsFailed => (
         'Unable to load pickup routes.',
         'Check your connection and refresh routes.',
         Icons.cloud_off_outlined,
         GeoTone.warning,
-        true,
       ),
-      (_, true) => (
+      (true, false) => (
         'Route planner unavailable',
         'The planner is temporarily unavailable. Please try again later.',
         Icons.cloud_off_outlined,
         GeoTone.warning,
-        false,
       ),
       _ when !fresh => (
         'Route status needs refresh',
         'Check the latest route status before taking action.',
         Icons.refresh,
         GeoTone.info,
-        true,
       ),
-      _ => (null, '', Icons.info_outline, GeoTone.info, false),
+      _ when _hasPlanningActionError => (
+        'Route request needs attention',
+        '',
+        Icons.info_outline,
+        GeoTone.warning,
+      ),
+      _ => (null, '', Icons.info_outline, GeoTone.info),
     };
     if (title == null) return const SizedBox.shrink();
+    final failure = _hasPlanningActionError ? error : null;
+    final showRefresh =
+        _routeReadsFailed ||
+        failure != null ||
+        (!_plannerUnavailable && !fresh);
     return GeoNoticeCard(
       key: const Key('route-status-banner'),
       tone: tone,
@@ -771,27 +837,42 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                     children: [
                       Text(title, style: geoTitleStyle(context)),
                       const SizedBox(height: 2),
-                      Text(
-                        message,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
+                      if (message.isNotEmpty)
+                        Text(
+                          message,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      if (_pendingRouteRequest && _routeReadsFailed)
+                        const Text('Route status could not refresh.'),
+                      if (failure != null)
+                        Text(
+                          _pickupRouteErrorMessage(failure),
+                          key: const Key('routing-error'),
+                        ),
                     ],
                   ),
                 ),
-                Wrap(
-                  children: [
-                    if (showRefresh)
-                      TextButton(
-                        key: const Key('routes-refresh-notice'),
-                        onPressed: _canUseStatusActions ? reload : null,
-                        child: const Text('Refresh routes'),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    children: [
+                      if (showRefresh)
+                        TextButton(
+                          key: const Key('routes-refresh-notice'),
+                          onPressed: _canUseStatusActions ? reload : null,
+                          child: const Text('Refresh routes'),
+                        ),
+                      Tooltip(
+                        message: 'Route support',
+                        child: TextButton(
+                          key: const Key('route-status-support'),
+                          onPressed: _canUseStatusActions ? _showSupport : null,
+                          child: const Text('Route support'),
+                        ),
                       ),
-                    TextButton(
-                      key: const Key('route-status-support'),
-                      onPressed: _canUseStatusActions ? _showSupport : null,
-                      child: const Text('Route support'),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -802,54 +883,21 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   }
 
   Widget _planningNotices() {
-    final failure = _hasPlanningActionError ? error : null;
     final saved = _routeOperation.isNotEmpty;
     final pending = _pendingPlanning['status'] == 'pending';
     final blocker = _generationBlocker;
-    return Column(
-      key: _planningFeedbackKey,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (failure != null && !loading) ...[
-          Text(
-            _pickupRouteErrorMessage(failure),
-            key: const Key('routing-error'),
-          ),
-          Wrap(
-            spacing: 8,
-            children: [
-              TextButton(
-                onPressed: _canUseStatusActions ? reload : null,
-                child: const Text('Refresh routes'),
-              ),
-              TextButton(
-                key: const Key('planning-route-support'),
-                onPressed: _canUseStatusActions ? _showSupport : null,
-                child: const Text('Route Support'),
-              ),
-            ],
-          ),
-        ] else if (pending && !saved && !loading) ...[
-          const Text('A route request is pending. Check Route Support.'),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              key: const Key('planning-route-support'),
-              onPressed: _canUseStatusActions ? _showSupport : null,
-              child: const Text('Route Support'),
-            ),
-          ),
-        ] else if (!_generating &&
-            !saved &&
-            !pending &&
-            actionsEnabled &&
-            _displayClaims.isNotEmpty &&
-            blocker != null &&
-            repository.planningConfigured &&
-            _overview?['policy_id'] != null)
-          Text(blocker, key: const Key('routing-generation-blocker')),
-      ],
-    );
+    if (!_hasPlanningActionError &&
+        !_generating &&
+        !saved &&
+        !pending &&
+        actionsEnabled &&
+        _displayClaims.isNotEmpty &&
+        blocker != null &&
+        repository.planningConfigured &&
+        _overview?['policy_id'] != null) {
+      return Text(blocker, key: const Key('routing-generation-blocker'));
+    }
+    return const SizedBox.shrink();
   }
 
   String _pickupRouteErrorMessage(String failure) {
@@ -869,11 +917,12 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     appBar: AppBar(
       title: const Text('Pickup routes'),
       actions: [
-        IconButton(
-          tooltip: 'Route support',
-          onPressed: busy ? null : _showSupport,
-          icon: const Icon(Icons.help_outline),
-        ),
+        if (!_showRouteStatus)
+          IconButton(
+            tooltip: 'Route support',
+            onPressed: busy ? null : _showSupport,
+            icon: const Icon(Icons.help_outline),
+          ),
         IconButton(
           tooltip: 'NGO vehicles',
           onPressed: () async {
@@ -897,6 +946,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     body: RefreshIndicator(
       onRefresh: reload,
       child: ListView(
+        controller: _routesScroll,
         padding: const EdgeInsets.all(16),
         children: [
           _routeStatusBanner(context),
@@ -951,10 +1001,10 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           ..._otherClaimedSection(),
           if (_overview != null && _overview!['policy_id'] == null)
             const Text(
-              'Route planning is not available yet. Your claim is retained; contact the coordinator.',
+              'Route planning is unavailable. Your claim is retained.',
               key: Key('routing-policy-unavailable'),
             ),
-          if (_routeOperation.isNotEmpty)
+          if (_routeOperation.isNotEmpty && !_pendingAuthorization)
             GeoNoticeCard(
               tone: GeoTone.info,
               child: Column(
@@ -972,22 +1022,12 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                       onPressed: actionsEnabled ? _archiveAuthorization : null,
                       child: const Text('Keep history / allow new planning'),
                     )
-                  else
+                  else if (NgoRoutingRepository.isFinishedPreflight(
+                    _routeOperation,
+                  ))
                     TextButton(
-                      onPressed:
-                          actionsEnabled &&
-                              NgoRoutingRepository.isFinishedPreflight(
-                                _routeOperation,
-                              )
-                          ? _dismissFinishedSetup
-                          : _showSupport,
-                      child: Text(
-                        NgoRoutingRepository.isFinishedPreflight(
-                              _routeOperation,
-                            )
-                            ? 'Dismiss interrupted setup'
-                            : 'Get help',
-                      ),
+                      onPressed: actionsEnabled ? _dismissFinishedSetup : null,
+                      child: const Text('Dismiss interrupted setup'),
                     ),
                 ],
               ),
@@ -1076,10 +1116,10 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
       return 'Wait for the route setup to finish loading or refresh to continue.';
     }
     if (_overview?['policy_id'] is! String) {
-      return 'No routing policy is available. Contact the coordinator.';
+      return 'No routing policy is available.';
     }
     if (_overview?['authorization_enforced'] != true) {
-      return 'Route authorization is unavailable. Contact the coordinator.';
+      return 'Route authorization is unavailable.';
     }
     if (!repository.planningConfigured) {
       return 'The route planner is not configured. Check Route Support.';
@@ -1554,6 +1594,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   Widget? _stopNotice(
     Map<String, dynamic> stop, {
     required bool hasReconciliation,
+    required bool leaseExpired,
     required Widget? feasibilityWarning,
   }) {
     if (hasReconciliation) {
@@ -1563,14 +1604,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (stop['task_status'] == 'DISPATCHED' &&
-                _blockedNextTaskId != null)
-              const Text(
-                'The lease expired after dispatch. The next stop stays blocked until this pickup is resolved.',
-                key: Key('stop-reconciliation-blocks-next'),
-              )
-            else
-              Text(stopReconciliationMessage(stop)),
+            Text(stopReconciliationMessage(stop, leaseExpired: leaseExpired)),
             if (stop['can_defer'] == true)
               const Text('If you skip this pickup, it stays assigned to you.'),
             ?feasibilityWarning,
@@ -1591,8 +1625,10 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
       return GeoNoticeCard(
         key: Key('stop-expiry-pending-${stop['task_id']}'),
         tone: GeoTone.warning,
-        child: const Text(
-          'The lease expired. The backend has yet to open reconciliation. Refresh to check when skipping is available.',
+        child: Text(
+          stop['task_status'] == 'DISPATCHED'
+              ? 'The claim expired during pickup. Resolve the handover before continuing this route. Refresh to check when reconciliation opens.'
+              : 'The claim expired. Refresh to check when reconciliation opens.',
         ),
       );
     }
@@ -1684,11 +1720,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
     return GeoNoticeCard(
       key: const Key('dispatch-block-reason'),
       tone: previousPickup ? GeoTone.info : GeoTone.warning,
-      child: Text(
-        previousPickup
-            ? 'Finish the current pickup before going to the next stop. If it needs reconciliation, the next stop stays blocked until it is resolved.'
-            : routingDispatchMessage(reason),
-      ),
+      child: Text(routingDispatchMessage(reason)),
     );
   }
 
@@ -1713,7 +1745,15 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
     final pickup = _stopIdentity(stop, description);
     final released = stop['deferred_status'] == 'RESOLVED_UNCOLLECTED';
     final hasReconciliation = stopHasOpenReconciliation(stop);
-    final feasibilityWarning = !released && stop['projected_feasible'] == false
+    final leaseExpired =
+        stop['lease_expired_pending_recovery'] == true ||
+        claim?.leaseIsExpired == true;
+    final feasibilityWarning =
+        !released &&
+            stop['projected_feasible'] == false &&
+            !(leaseExpired &&
+                hasReconciliation &&
+                stop['projection_reason'] == 'LEASE')
         ? Text(
             stopInfeasibleMessage(
               stop['projection_reason'],
@@ -1721,6 +1761,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                   stop['task_status'] == 'DISPATCHED' ||
                   stop['actual_started_at'] != null,
               canRemove: stop['can_detach'] == true,
+              canComplete: _canCompleteStop(stop),
             ),
             key: Key('stop-infeasible-${stop['task_id']}'),
           )
@@ -1792,6 +1833,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         ?_stopNotice(
           stop,
           hasReconciliation: hasReconciliation,
+          leaseExpired: leaseExpired,
           feasibilityWarning: feasibilityWarning,
         ),
         if (stop['detached'] == true)
@@ -1806,6 +1848,40 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
           ),
       ],
     );
+  }
+
+  bool _canCompleteStop(Map<String, dynamic> stop) =>
+      authorized &&
+      stop['can_complete'] == true &&
+      stop['task_id'] == _currentStop?['task_id'];
+
+  bool get _currentHandoverNeedsReview {
+    final stop = _currentStop;
+    return stop != null &&
+        stop['task_status'] == 'DISPATCHED' &&
+        (stopHasOpenReconciliation(stop) ||
+            stop['lease_expired_pending_recovery'] == true);
+  }
+
+  String? get _executionMessage {
+    final message = _execution['message'];
+    if (message is! String ||
+        message ==
+            'Route started. Complete the current pickup after collection.') {
+      return null;
+    }
+    if (_currentHandoverNeedsReview &&
+        _execution['status'] == 'paused' &&
+        _route?['dispatch_block_reason'] == 'PREVIOUS_PICKUP_UNRESOLVED' &&
+        (message.endsWith(
+              routingDispatchMessage('PREVIOUS_PICKUP_UNRESOLVED'),
+            ) ||
+            message.endsWith(
+              'the next pickup stays blocked until it is resolved.',
+            ))) {
+      return null;
+    }
+    return message;
   }
 
   Widget _buildRolePage(BuildContext context) => Scaffold(
@@ -1827,27 +1903,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
           if (!_resolutionClaimsVerified && !loading)
             const Text('Reconciliation status unavailable; refresh to verify.'),
           _routeSummary(context),
-          if (routeNeedsReconciliation(_route, _resolutionClaims) ||
-              routingRows(
-                _route?['stops'] ?? [],
-              ).any(stopHasOpenReconciliation))
-            GeoNoticeCard(
-              tone: GeoTone.warning,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Reconciliation needed', style: geoTitleStyle(context)),
-                  const SizedBox(height: 4),
-                  Text(
-                    _route?['dispatch_block_reason'] ==
-                            'PREVIOUS_PICKUP_UNRESOLVED'
-                        ? 'Resolve the current pickup before continuing to the next stop.'
-                        : 'A pickup on this route needs to be resolved. Review the affected stop or open its claim from Claims.',
-                  ),
-                ],
-              ),
-            ),
-          if (_execution['message'] is String)
+          if (_executionMessage case final String message)
             ListTile(
               key: const Key('route-execution-message'),
               leading: Icon(
@@ -1855,7 +1911,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                     ? Icons.warning_amber
                     : Icons.route,
               ),
-              title: Text(_execution['message'] as String),
+              title: Text(message),
             ),
           if (_route != null &&
               _currentStop != null &&
@@ -1883,7 +1939,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                 'IN_PROGRESS',
               }.contains(_route?['route_status']) &&
               _route?['depot'] is Map) ...[
-            const Text('Road geometry unavailable - markers only.'),
             ProposedRouteMap(
               key: ValueKey('authorized-map-${widget.routeId}'),
               mapBuilder: widget.mapBuilder,
@@ -1904,7 +1959,9 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
               },
             ),
           ],
-          if (_route?['dispatch_block_reason'] case final Object reason)
+          if (_route?['dispatch_block_reason'] case final Object reason
+              when reason != 'PREVIOUS_PICKUP_UNRESOLVED' ||
+                  !_currentHandoverNeedsReview)
             _dispatchNotice(reason),
           if (_route?['awaiting_individual_reconciliation'] == true)
             const ListTile(
@@ -1983,10 +2040,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                         spacing: 8,
                         children: [
                           FilledButton(
-                            onPressed:
-                                authorized &&
-                                    s['can_complete'] == true &&
-                                    s['task_id'] == _currentStop?['task_id']
+                            onPressed: _canCompleteStop(s)
                                 ? () async {
                                     if (await routingConfirm(
                                       context,
@@ -2110,7 +2164,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                   : null,
               child: Text(
                 _route?['closure_kind'] == 'NO_COLLECTION'
-                    ? 'No goods collected — confirm vehicle return and close route'
+                    ? 'Confirm Return & Close Route'
                     : 'Confirm depot return and close route',
               ),
             ),

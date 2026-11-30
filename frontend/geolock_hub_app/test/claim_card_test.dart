@@ -30,6 +30,82 @@ Map<String, dynamic> cardJson([Map<String, dynamic> overrides = const {}]) => {
 };
 
 void main() {
+  testWidgets(
+    'claim actions keep their hierarchy and adapt a pair to available space',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var opened = 0;
+      final details = OutlinedButton.icon(
+        onPressed: () => opened++,
+        icon: const Icon(Icons.location_on_outlined),
+        label: const Text('Claim details'),
+      );
+      final audit = TextButton.icon(
+        onPressed: () {},
+        icon: const Icon(Icons.history),
+        label: const Text('Audit'),
+      );
+      Future<void> show(
+        List<Widget> primary,
+        List<Widget> secondary,
+        double scale,
+      ) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              child: Builder(
+                builder: (context) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: TextScaler.linear(scale)),
+                  child: ClaimCardActions(
+                    primary: primary,
+                    secondary: secondary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final detailsButton = find.byWidget(details);
+      final auditButton = find.byWidget(audit);
+      await show([details], [], 1);
+      expect(tester.getSize(detailsButton).width, lessThan(316));
+      await show([details], [audit], 1);
+      expect(
+        tester.getTopLeft(detailsButton).dy,
+        tester.getTopLeft(auditButton).dy,
+      );
+      expect(tester.getSize(detailsButton), tester.getSize(auditButton));
+      await tester.tap(detailsButton);
+      expect(opened, 1);
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      await show([details], [audit], 1.4);
+      expect(
+        tester.getTopLeft(auditButton).dy,
+        greaterThan(tester.getBottomLeft(detailsButton).dy),
+      );
+      final routes = FilledButton(
+        onPressed: () {},
+        child: const Text('Pickup routes'),
+      );
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      await show([routes, details], [audit], 1);
+      expect(
+        tester.getTopLeft(find.byWidget(routes)).dy,
+        lessThanOrEqualTo(tester.getTopLeft(detailsButton).dy),
+      );
+      expect(
+        tester.getTopLeft(auditButton).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(detailsButton).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test(
     'server-only future, exact boundary and past deadline classification',
     () {

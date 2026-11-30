@@ -261,7 +261,7 @@ void main() {
     final feedback = find.byKey(const Key('routing-error'));
     expect(feedback.hitTestable(), findsOneWidget);
     expect(find.textContaining('outcome is not confirmed'), findsOneWidget);
-    expect(find.byKey(const Key('planning-route-support')), findsOneWidget);
+    expect(find.byKey(const Key('route-status-support')), findsOneWidget);
     expect(writes.single['p_vehicle_ids'], ['synthetic-v']);
     expect(plans.single, {
       'request_id': writes.single['p_request'],

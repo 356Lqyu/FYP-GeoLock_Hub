@@ -69,7 +69,7 @@ String routingDispatchMessage(Object? reason) => switch (reason) {
   'BEFORE_AUTHORIZED_DEPARTURE' =>
     'Pickup can start at the authorized departure time. Refresh when ready.',
   'PREVIOUS_PICKUP_UNRESOLVED' =>
-    'Complete the pickup already in progress before starting the next stop. If that pickup requires reconciliation, the next pickup stays blocked until it is resolved.',
+    'The next pickup is blocked until the current handover is resolved.',
   'VEHICLE_AT_DEPOT_CHECKPOINT_REQUIRED' =>
     'A dispatched pickup was resolved without collection. Confirm the vehicle is back at the NGO depot before the next pickup.',
   'WHOLE_ROUTE_INTERRUPTION_REQUIRES_RECONCILIATION' =>

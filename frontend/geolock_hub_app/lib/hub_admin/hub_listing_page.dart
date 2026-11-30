@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:uuid/uuid.dart';
 
 import 'hub_admin_controller.dart';
 import 'hub_donation_detail_page.dart';
@@ -41,12 +43,18 @@ class _HubListingPageState extends State<HubListingPage>
 
   void _onControllerChanged() {
     if (hubNeedsReload(_c) && mounted) {
-      setState(() => _rows = HubService.listings(_c.hubId));
+      final rows = HubService.listings(_c.hubId);
+      setState(() {
+        _rows = rows;
+      });
     }
   }
 
   Future<void> _refresh() async {
-    setState(() => _rows = HubService.listings(_c.hubId));
+    final rows = HubService.listings(_c.hubId);
+    setState(() {
+      _rows = rows;
+    });
     await _rows;
   }
 
@@ -264,6 +272,8 @@ class HubListingDetailPage extends StatefulWidget {
 class _HubListingDetailPageState extends State<HubListingDetailPage> {
   late Future<(HubBatchListing?, Map<String, dynamic>)> _data = _load();
   bool _busy = false;
+  ({String claim, String request, String? owner, String hub})? _pendingHandover;
+  String? _answeredClaim;
 
   String get _hubId => widget.controller.hubId;
 
@@ -280,9 +290,80 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
     );
   }
 
+  Future<bool> _refreshListing() async {
+    if (!mounted) return false;
+    final data = _load();
+    setState(() {
+      _data = data;
+    });
+    try {
+      await data;
+      return true;
+    } catch (_) {
+      // HubRefreshList renders the failed read and its retry action.
+      return false;
+    }
+  }
+
   Future<void> _refresh() async {
-    setState(() => _data = _load());
-    await _data;
+    if (!_busy && _pendingHandover != null) {
+      setState(() => _busy = true);
+      try {
+        await _checkHandover();
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+    await _refreshListing();
+  }
+
+  bool get _ownsHandover =>
+      mounted &&
+      _pendingHandover?.owner == HubService.currentUserId &&
+      _pendingHandover?.hub == _hubId;
+
+  Future<void> _handoverConfirmed() async {
+    if (!_ownsHandover) return;
+    setState(() {
+      _answeredClaim = _pendingHandover!.claim;
+      _pendingHandover = null;
+    });
+    widget.controller.dataChanged();
+    final refreshed = await _refreshListing();
+    if (!mounted) return;
+    hubToast(
+      context,
+      refreshed
+          ? 'Thank you. Your answer was saved.'
+          : 'Your answer was saved. The listing could not refresh.',
+    );
+  }
+
+  Future<void> _checkHandover([Object? submissionError]) async {
+    final pending = _pendingHandover;
+    if (pending == null || !_ownsHandover) return;
+    var saved = false;
+    try {
+      saved = await HubService.handoverSaved(pending.claim, pending.request);
+    } catch (_) {
+      // An unsuccessful read cannot establish the write outcome.
+    }
+    if (!mounted || !_ownsHandover) return;
+    if (saved) {
+      await _handoverConfirmed();
+      return;
+    }
+    if (submissionError is PostgrestException &&
+        const {
+          'P0001',
+          'P0002',
+          '42501',
+          '23505',
+        }.contains(submissionError.code)) {
+      setState(() => _pendingHandover = null);
+      hubToast(context, 'Not saved: ${hubErrorMessage(submissionError)}');
+    }
   }
 
   Future<void> _addPhoto() async {
@@ -298,7 +379,7 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
       if (!mounted) return;
       hubToast(context, 'Cover photo added. NGOs will see it on the listing.');
       widget.controller.dataChanged();
-      await _refresh();
+      await _refreshListing();
     } catch (error) {
       if (mounted) {
         hubToast(context, 'Photo not added: ${hubErrorMessage(error)}');
@@ -309,27 +390,53 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
   }
 
   Future<void> _answerHandover(HubBatchListing listing, bool collected) async {
-    final ok = await hubConfirm(
-      context,
-      title: collected ? 'NGO collected the batch?' : 'Batch not collected?',
-      message: collected
-          ? 'Confirm that ${listing.ngoName ?? 'the NGO'} took all '
-                '${listing.donationCount} donations from the hub.'
-          : 'Confirm that the batch is still at the hub. The case will be resolved '
-                'with the NGO\'s answer.',
-      confirmLabel: collected ? 'Yes, collected' : 'Not collected',
-      destructive: !collected,
-    );
-    if (!ok || !mounted) return;
+    if (_busy ||
+        _pendingHandover != null ||
+        _answeredClaim == listing.claimId) {
+      return;
+    }
+    final owner = HubService.currentUserId;
+    final hub = _hubId;
     setState(() => _busy = true);
     try {
-      await HubService.confirmHandover(listing.claimId!, collected: collected);
-      if (!mounted) return;
-      hubToast(context, 'Thank you. Your answer was saved.');
-      widget.controller.dataChanged();
-      await _refresh();
-    } catch (error) {
-      if (mounted) hubToast(context, 'Not saved: ${hubErrorMessage(error)}');
+      final ok = await hubConfirm(
+        context,
+        title: collected ? 'NGO collected the batch?' : 'Batch not collected?',
+        message: collected
+            ? 'Confirm that ${listing.ngoName ?? 'the NGO'} took all '
+                  '${listing.donationCount} donations from the hub.'
+            : 'Confirm that the batch is still at the hub. The case will be resolved '
+                  'with the NGO\'s answer.',
+        confirmLabel: collected ? 'Yes, collected' : 'Not collected',
+        destructive: !collected,
+      );
+      if (!ok ||
+          !mounted ||
+          HubService.currentUserId != owner ||
+          _hubId != hub) {
+        return;
+      }
+      final claim = listing.claimId!;
+      final request = const Uuid().v4();
+      setState(
+        () => _pendingHandover = (
+          claim: claim,
+          request: request,
+          owner: owner,
+          hub: hub,
+        ),
+      );
+      try {
+        await HubService.confirmHandover(
+          claim,
+          collected: collected,
+          requestId: request,
+        );
+      } catch (error) {
+        await _checkHandover(error);
+        return;
+      }
+      await _handoverConfirmed();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -338,6 +445,23 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Batch listing')),
+    bottomNavigationBar: _pendingHandover != null && !_busy
+        ? SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Row(
+                children: [
+                  const Expanded(child: Text('Answer not yet confirmed.')),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: _refresh,
+                    child: const Text('Check answer'),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : null,
     body: HubRefreshList<(HubBatchListing?, Map<String, dynamic>)>(
       future: _data,
       onRefresh: _refresh,
@@ -395,7 +519,8 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
               style: const TextStyle(color: HubColors.muted),
             ),
             const SizedBox(height: 12),
-            if (listing.handoverCaseOpen) _handoverCard(listing),
+            if (listing.handoverCaseOpen && _answeredClaim != listing.claimId)
+              _handoverCard(listing),
             HubCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -533,14 +658,18 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
           children: [
             Expanded(
               child: OutlinedButton(
-                onPressed: _busy ? null : () => _answerHandover(listing, false),
+                onPressed: _busy || _pendingHandover != null
+                    ? null
+                    : () => _answerHandover(listing, false),
                 child: const Text('Not collected'),
               ),
             ),
             const SizedBox(width: 10),
             Expanded(
               child: FilledButton(
-                onPressed: _busy ? null : () => _answerHandover(listing, true),
+                onPressed: _busy || _pendingHandover != null
+                    ? null
+                    : () => _answerHandover(listing, true),
                 child: const Text('Yes, collected'),
               ),
             ),

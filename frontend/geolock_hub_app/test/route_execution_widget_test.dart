@@ -130,21 +130,20 @@ void main() {
     },
   );
 
-  testWidgets('expired lease waits for protected recovery before showing skip', (
-    tester,
-  ) async {
-    final l = WidgetLane()..expiryPendingRecovery = true;
-    await open(tester, l);
-    expect(find.text('Expired, awaiting recovery'), findsOneWidget);
-    expect(
-      find.textContaining(
-        'The backend has yet to open reconciliation.',
-      ),
-      findsOneWidget,
-    );
-    expect(find.byKey(const Key('defer-pickup-t0')), findsNothing);
-    expect(l.writes, isEmpty);
-  });
+  testWidgets(
+    'expired lease waits for protected recovery before showing skip',
+    (tester) async {
+      final l = WidgetLane()..expiryPendingRecovery = true;
+      await open(tester, l);
+      expect(find.text('Expired, awaiting recovery'), findsOneWidget);
+      expect(
+        find.textContaining('Refresh to check when reconciliation opens.'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('defer-pickup-t0')), findsNothing);
+      expect(l.writes, isEmpty);
+    },
+  );
 
   testWidgets('uncertain deferral exposes explicit same-request recovery', (
     tester,

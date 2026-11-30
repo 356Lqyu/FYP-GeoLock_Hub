@@ -1117,15 +1117,31 @@ class HubService {
   static Future<void> confirmHandover(
     String claimId, {
     required bool collected,
+    required String requestId,
   }) async {
     await _db.rpc(
       'submit_claim_reconciliation',
       params: {
         'p_claim': claimId,
         'p_handover_confirmed': collected,
-        'p_request': const Uuid().v4(),
+        'p_request': requestId,
       },
     );
+  }
+
+  static Future<bool> handoverSaved(String claimId, String requestId) async {
+    final receipt = hubObject(
+      await _db.rpc(
+        'get_my_coordination_receipt',
+        params: {'p_request': requestId},
+      ),
+    );
+    final result = receipt['result'];
+    return receipt['found'] == true &&
+        receipt['request_id'] == requestId &&
+        result is Map &&
+        result['claim_id'] == claimId &&
+        result['outcome'] is String;
   }
 
   /// Uploads a cover photo for a published batch (JPG, PNG or WebP up to 5 MB).

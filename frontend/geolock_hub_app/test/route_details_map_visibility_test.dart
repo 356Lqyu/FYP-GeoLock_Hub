@@ -85,7 +85,7 @@ void main() {
         expect(mapBuilds, active ? greaterThan(0) : 0);
         expect(
           find.text('Road geometry unavailable - markers only.'),
-          active ? findsOneWidget : findsNothing,
+          findsNothing,
         );
         for (final title in ['1. Test 10', '2. test c', '3. Test 42']) {
           expect(find.text(title), findsOneWidget);

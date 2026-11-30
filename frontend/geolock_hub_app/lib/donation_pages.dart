@@ -1813,9 +1813,8 @@ class _MyClaimsPageState extends State<MyClaimsPage>
             if (!_reader.fresh)
               const Text('Refresh required before claim actions.'),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
+            ClaimCardActions(
+              primary: [
                 if (reconciling)
                   FilledButton.icon(
                     key: ValueKey('claim-reconciliation-${card.claimId}'),
@@ -1854,10 +1853,7 @@ class _MyClaimsPageState extends State<MyClaimsPage>
                     child: const Text('Confirm Handover'),
                   ),
               ],
-            ),
-            Wrap(
-              spacing: 8,
-              children: [
+              secondary: [
                 TextButton.icon(
                   onPressed: () => _audit(card.claimId),
                   icon: const Icon(Icons.history),
@@ -1873,6 +1869,56 @@ class _MyClaimsPageState extends State<MyClaimsPage>
           ],
         ),
       ),
+    );
+  }
+}
+
+class ClaimCardActions extends StatelessWidget {
+  const ClaimCardActions({
+    super.key,
+    required this.primary,
+    required this.secondary,
+  });
+
+  final List<Widget> primary;
+  final List<Widget> secondary;
+
+  @override
+  Widget build(BuildContext context) {
+    final actions = [...primary, ...secondary];
+    if (actions.length == 2) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth <
+              MediaQuery.textScalerOf(context).scale(296)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                actions.first,
+                const SizedBox(height: 4),
+                actions.last,
+              ],
+            );
+          }
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: actions.first),
+                const SizedBox(width: 8),
+                Expanded(child: actions.last),
+              ],
+            ),
+          );
+        },
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (primary.isNotEmpty) Wrap(spacing: 8, children: primary),
+        if (secondary.isNotEmpty) Wrap(spacing: 8, children: secondary),
+      ],
     );
   }
 }

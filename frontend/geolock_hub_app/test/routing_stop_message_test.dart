@@ -27,7 +27,7 @@ void main() {
       );
     });
 
-    test('a started pickup is never told to leave the route', () {
+    test('started pickup guidance only offers completion when enabled', () {
       for (final reason in ['LEASE', 'SERVICE_WINDOW', 'SOURCE_STALE', null]) {
         final text = stopInfeasibleMessage(
           reason,
@@ -35,7 +35,11 @@ void main() {
           canRemove: true,
         );
         expect(text, isNot(contains('Remove')));
-        expect(text.toLowerCase(), contains('complete'));
+        expect(text.toLowerCase(), isNot(contains('complete')));
+        expect(
+          stopInfeasibleMessage(reason, started: true, canComplete: true),
+          contains('complete the pickup'),
+        );
       }
       expect(
         stopInfeasibleMessage('SOURCE_STALE', started: true),

@@ -335,7 +335,7 @@ void main() {
             find.text('No feasible route was found. No route was authorized.'),
             findsOneWidget,
           );
-          expect(find.text('Get help'), findsOneWidget);
+          expect(find.byTooltip('Route support'), findsOneWidget);
         }
       },
     );
