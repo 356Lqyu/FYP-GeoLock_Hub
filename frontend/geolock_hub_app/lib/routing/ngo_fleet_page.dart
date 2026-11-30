@@ -4,6 +4,14 @@ import 'ngo_routing_repository.dart';
 import 'routing_page_support.dart';
 import '../ui/geolock_role_style.dart';
 
+const _vehicleTypes = {
+  'VAN': 'Van',
+  'LORRY': 'Lorry',
+  'TRUCK': 'Truck',
+  'CAR': 'Car',
+  'OTHER': 'Other',
+};
+
 class NgoFleetPage extends StatefulWidget {
   const NgoFleetPage({super.key, this.repository});
   final NgoRoutingRepository? repository;
@@ -142,7 +150,7 @@ class _NgoFleetPageState extends NgoSessionPage<NgoFleetPage> {
                                 style: geoTitleStyle(context),
                               ),
                               Text(
-                                '${v['vehicle_type'] ?? 'Incomplete vehicle'}',
+                                '${_vehicleTypes[v['vehicle_type']] ?? v['vehicle_type'] ?? 'Incomplete vehicle'}',
                               ),
                             ],
                           ),
@@ -215,24 +223,71 @@ class _VehicleForm extends StatefulWidget {
 class _VehicleFormState extends State<_VehicleForm> {
   final _form = GlobalKey<FormState>();
   final _fields = <String, TextEditingController>{};
-  bool _loading = true, _busy = false, _available = false, _pending = false;
+  bool _loading = true, _busy = false, _available = false;
+  Map<String, dynamic>? _savedRegistration;
+  String? _vehicleType, _legacyVehicleType;
+  bool? _depotVerified;
+  bool _checkingDepot = false;
   String? _error;
   late final String? _owner;
   StreamSubscription<void>? _identityChanges;
   static const _labels = {
-    'p_label': 'Vehicle label',
-    'p_vehicle_type': 'Vehicle type',
+    'p_label': 'Vehicle Name / Label',
+    'p_vehicle_type': 'Vehicle Type',
     'p_capacity_kg': 'Capacity (kg)',
-    'p_fixed_cost_rm': 'Fixed cost (RM)',
-    'p_distance_cost_rm_per_km': 'Distance cost (RM/km)',
-    'p_max_route_duration_min': 'Maximum route duration (minutes)',
+    'p_fixed_cost_rm': 'Fixed Cost (RM)',
+    'p_distance_cost_rm_per_km': 'Distance Cost per km (RM)',
+    'p_max_route_duration_min': 'Maximum Route Duration (minutes)',
   };
   static const _hints = {
-    'p_fixed_cost_rm': 'Fixed amount per vehicle used in reported cost.',
-    'p_distance_cost_rm_per_km': 'Rate per road kilometre for reported cost.',
+    'p_label':
+        'Give this vehicle a name to identify it in your fleet, e.g. Van 1.',
+    'p_fixed_cost_rm': 'Estimated base operating cost per route.',
+    'p_distance_cost_rm_per_km':
+        'Estimated operating cost for each kilometre travelled.',
     'p_max_route_duration_min':
-        'Maximum time for driving, pickup service and return to the depot.',
+        'Allowed range: 30–240 minutes (30 minutes to 4 hours).',
   };
+
+  bool get _sameOwner => _owner != null && _owner == widget.repository.identity;
+  bool get _requiresDepot =>
+      widget.vehicle == null ||
+      widget.vehicle?['available_for_planning'] == true;
+  bool get _canEdit => !_busy && _savedRegistration == null && _sameOwner;
+  bool get _canSave =>
+      !_busy &&
+      _sameOwner &&
+      (_savedRegistration != null
+          ? _savedRegistrationIsValid
+          : (_fields.isNotEmpty &&
+                (!_requiresDepot || _depotVerified == true) &&
+                _labels.keys.every(
+                  (key) => _validate(key, _value(key)) == null,
+                )));
+
+  String? _value(String key) =>
+      key == 'p_vehicle_type' ? _vehicleType : _fields[key]?.text;
+
+  // A replay must send the original payload even when it predates the new UI range.
+  bool get _savedRegistrationIsValid {
+    final saved = _savedRegistration!;
+    final duration = saved['p_max_route_duration_min'];
+    return saved['p_available'] is bool &&
+        duration is num &&
+        duration.isFinite &&
+        duration > 0 &&
+        RegExp(r'^\d+(\.\d{1,3})?$').hasMatch('$duration') &&
+        _labels.keys.where((key) => key != 'p_max_route_duration_min').every((
+          key,
+        ) {
+          final value = saved[key];
+          final correctType = key == 'p_label' || key == 'p_vehicle_type'
+              ? value is String
+              : value is num;
+          return correctType && _validate(key, '$value') == null;
+        });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -244,6 +299,9 @@ class _VehicleFormState extends State<_VehicleForm> {
         }
         setState(() {
           _loading = false;
+          _vehicleType = null;
+          _legacyVehicleType = null;
+          _savedRegistration = null;
           _error = 'Account changed. Close this form and reopen it.';
         });
       }
@@ -268,16 +326,36 @@ class _VehicleFormState extends State<_VehicleForm> {
               'p_distance_cost_rm_per_km': existing['distance_cost_rm_per_km'],
               'p_max_route_duration_min': existing['max_route_duration_min'],
             };
-      for (final key in _labels.keys) {
+      final type = values['p_vehicle_type'] as String?;
+      _vehicleType = type?.trim().isNotEmpty == true ? type : null;
+      _legacyVehicleType = _vehicleTypes.containsKey(_vehicleType)
+          ? null
+          : _vehicleType;
+      for (final key in _labels.keys.where((key) => key != 'p_vehicle_type')) {
+        final value = values[key];
+        final wholeDuration =
+            key == 'p_max_route_duration_min' &&
+            value is num &&
+            value >= 30 &&
+            value <= 240 &&
+            value == value.toInt();
         _fields[key] = TextEditingController(
-          text: values[key]?.toString() ?? '',
+          text: wholeDuration
+              ? value.toInt().toString()
+              : value?.toString() ?? '',
         );
       }
       setState(() {
         _loading = false;
-        _pending = pending.isNotEmpty;
+        if (pending.isNotEmpty) {
+          final requestId = pending['p_request_id'];
+          _savedRegistration = requestId is String && requestId.isNotEmpty
+              ? (Map.of(pending)..remove('p_request_id'))
+              : const {};
+        }
         _available = pending['p_available'] == true;
       });
+      if (_requiresDepot && _savedRegistration == null) await _checkDepot();
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -288,29 +366,60 @@ class _VehicleFormState extends State<_VehicleForm> {
     }
   }
 
+  Future<void> _checkDepot() async {
+    if (!_sameOwner || _checkingDepot) return;
+    setState(() => _checkingDepot = true);
+    try {
+      final verified = await widget.repository.hasVerifiedVehicleDepot();
+      if (mounted && _sameOwner) setState(() => _depotVerified = verified);
+    } catch (error) {
+      logNgoReadFailure('Vehicle depot', error);
+      if (mounted && _sameOwner) setState(() => _depotVerified = null);
+    } finally {
+      if (mounted) setState(() => _checkingDepot = false);
+    }
+  }
+
   String? _validate(String key, String? text) {
     final value = text?.trim() ?? '';
-    if (key == 'p_label' || key == 'p_vehicle_type') {
-      return value.isEmpty || value.length > 80
-          ? 'Enter 1–80 characters.'
-          : null;
+    if (key == 'p_label') {
+      if (value.isEmpty) return 'Vehicle name is required.';
+      return value.length > 80 ? 'Use 80 characters or fewer.' : null;
+    }
+    if (key == 'p_vehicle_type') {
+      if (value.isEmpty) return 'Select a vehicle type.';
+      return value.length > 80 ? 'Use 80 characters or fewer.' : null;
+    }
+    if (key == 'p_max_route_duration_min') {
+      if (value.isEmpty) return 'Maximum route duration is required.';
+      if (!RegExp(r'^-?\d+$').hasMatch(value)) {
+        return 'Enter a whole number of minutes.';
+      }
+      final duration = num.parse(value);
+      if (duration < 30) return 'Minimum route duration is 30 minutes.';
+      if (duration > 240) return 'Maximum route duration is 240 minutes.';
+      return null;
+    }
+    if (value.isEmpty) {
+      return switch (key) {
+        'p_capacity_kg' => 'Capacity is required.',
+        'p_fixed_cost_rm' => 'Fixed cost is required.',
+        _ => 'Distance cost is required.',
+      };
     }
     final n = num.tryParse(value);
-    if (key == 'p_capacity_kg' && n != null && n >= 1000000000) {
+    final capacity = key == 'p_capacity_kg';
+    if (n == null || !n.isFinite || n < 0 || (capacity && n == 0)) {
+      return capacity ? 'Enter a positive number.' : 'Enter zero or more.';
+    }
+    if (capacity && n >= 1000000000) {
       return 'Capacity must be below 1,000,000,000 kg.';
     }
-    final positive =
-        key == 'p_capacity_kg' || key == 'p_max_route_duration_min';
-    if (n == null || !n.isFinite || n < 0 || (positive && n == 0)) {
-      return positive
-          ? 'Enter a positive number.'
-          : 'Enter a nonnegative number.';
-    }
-    final precision = key == 'p_fixed_cost_rm'
-        ? 2
-        : key == 'p_distance_cost_rm_per_km'
-        ? 4
-        : 3;
+    final precision = switch (key) {
+      'p_fixed_cost_rm' => 2,
+      'p_distance_cost_rm_per_km' => 4,
+      _ => 3,
+    };
     if (!RegExp('^\\d+(\\.\\d{1,$precision})?\$').hasMatch(value)) {
       return 'Use at most $precision decimal places.';
     }
@@ -318,28 +427,28 @@ class _VehicleFormState extends State<_VehicleForm> {
   }
 
   Future<void> _save() async {
-    if (_busy ||
-        !_form.currentState!.validate() ||
-        _owner != widget.repository.identity) {
-      return;
-    }
-    final fields = <String, dynamic>{
-      for (final k in _labels.keys)
-        k: (k == 'p_label' || k == 'p_vehicle_type')
-            ? _fields[k]!.text.trim()
-            : num.parse(_fields[k]!.text.trim()),
-    };
+    if (!_canSave) return;
+    final saved = _savedRegistration;
+    if (saved == null && !_form.currentState!.validate()) return;
+    final fields =
+        saved ??
+        <String, dynamic>{
+          for (final key in _labels.keys)
+            key: switch (key) {
+              'p_label' || 'p_vehicle_type' => _value(key)!.trim(),
+              'p_max_route_duration_min' => int.parse(_value(key)!.trim()),
+              _ => num.parse(_value(key)!.trim()),
+            },
+          if (widget.vehicle == null) 'p_available': _available,
+        };
     setState(() {
       _busy = true;
       _error = null;
+      if (widget.vehicle == null) _savedRegistration = fields;
     });
     try {
       if (widget.vehicle == null) {
-        _pending = true;
-        await widget.repository.register({
-          ...fields,
-          'p_available': _available,
-        });
+        await widget.repository.register(fields);
       } else {
         await widget.repository.updateVehicle(widget.vehicle!, fields);
       }
@@ -378,56 +487,107 @@ class _VehicleFormState extends State<_VehicleForm> {
               children: [
                 if (_error != null)
                   GeoNoticeCard(tone: GeoTone.warning, child: Text(_error!)),
-                if (_pending)
-                  const GeoNoticeCard(
+                if (_savedRegistration != null)
+                  GeoNoticeCard(
                     tone: GeoTone.info,
                     child: Text(
-                      'Saved registration awaiting confirmation. Retry uses the same request and vehicle details.',
+                      _savedRegistrationIsValid
+                          ? 'Saved registration awaiting confirmation. Retry uses the original request and details.'
+                          : 'The saved registration is incomplete and cannot be retried.',
+                    ),
+                  )
+                else if (_sameOwner && _requiresDepot && _depotVerified != true)
+                  GeoNoticeCard(
+                    tone: GeoTone.info,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _checkingDepot
+                              ? 'Checking your NGO depot…'
+                              : _depotVerified == false
+                              ? 'Verify your NGO location in your profile before saving.'
+                              : 'Unable to verify your NGO depot.',
+                        ),
+                        if (!_checkingDepot)
+                          TextButton(
+                            onPressed: _checkDepot,
+                            child: const Text('Check depot again'),
+                          ),
+                      ],
                     ),
                   ),
-                for (final key in _fields.keys)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: TextFormField(
-                      controller: _fields[key],
-                      enabled:
-                          !_busy &&
-                          !_pending &&
-                          _owner == widget.repository.identity,
-                      decoration: InputDecoration(
-                        labelText: _labels[key],
-                        helperText: _hints[key],
-                        helperMaxLines: 3,
-                      ),
-                      keyboardType: key == 'p_label' || key == 'p_vehicle_type'
-                          ? TextInputType.text
-                          : const TextInputType.numberWithOptions(
-                              decimal: true,
+                for (final key in _labels.keys)
+                  if (_fields.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: key == 'p_vehicle_type'
+                          ? DropdownButtonFormField<String>(
+                              key: ValueKey(_sameOwner),
+                              initialValue: _vehicleType,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: _labels[key],
+                              ),
+                              items: [
+                                for (final type in _vehicleTypes.entries)
+                                  DropdownMenuItem(
+                                    value: type.key,
+                                    child: Text(type.value),
+                                  ),
+                                if (_legacyVehicleType case final legacy?)
+                                  DropdownMenuItem(
+                                    value: legacy,
+                                    child: Text(
+                                      legacy,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: _canEdit
+                                  ? (value) =>
+                                        setState(() => _vehicleType = value)
+                                  : null,
+                              validator: (value) => _validate(key, value),
+                            )
+                          : TextFormField(
+                              controller: _fields[key],
+                              enabled: _canEdit,
+                              decoration: InputDecoration(
+                                labelText: _labels[key],
+                                helperText: _hints[key],
+                                helperMaxLines: 3,
+                              ),
+                              keyboardType: key == 'p_label'
+                                  ? TextInputType.text
+                                  : TextInputType.numberWithOptions(
+                                      decimal:
+                                          key != 'p_max_route_duration_min',
+                                    ),
+                              autovalidateMode: _savedRegistration == null
+                                  ? AutovalidateMode.onUserInteraction
+                                  : AutovalidateMode.disabled,
+                              onChanged: (_) => setState(() {}),
+                              validator: (value) => _validate(key, value),
                             ),
-                      validator: (value) => _validate(key, value),
                     ),
-                  ),
                 if (widget.vehicle == null)
                   SwitchListTile(
                     title: const Text('Available for planning'),
                     value: _available,
-                    onChanged: _busy || _pending
-                        ? null
-                        : (v) => setState(() => _available = v),
+                    onChanged: _canEdit
+                        ? (v) => setState(() => _available = v)
+                        : null,
                   ),
                 FilledButton(
-                  onPressed:
-                      _busy ||
-                          _fields.isEmpty ||
-                          _owner != widget.repository.identity
-                      ? null
-                      : _save,
+                  key: const Key('save-vehicle'),
+                  onPressed: _canSave ? _save : null,
                   child: Text(
                     _busy
                         ? 'Saving…'
-                        : _pending
+                        : _savedRegistration != null
                         ? 'Retry registration'
-                        : 'Save',
+                        : 'Save Vehicle',
                   ),
                 ),
               ],

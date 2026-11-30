@@ -150,8 +150,8 @@ ReconciliationSummary reconciliationSummary(
 /// Chip label for one stop on an authorized route. Order matters: the most
 /// specific backend evidence wins. [claimStatus] and [leaseIsExpired] come from
 /// the NGO's own claim card for that stop, when it was read successfully.
-/// [blockedNextTaskId] is the route's `next_executable_task_id` only when the
-/// backend reports `PREVIOUS_PICKUP_UNRESOLVED`.
+/// [blockedNextTaskId] identifies the next stop when the current pickup has a
+/// confirmed recovery or reconciliation issue. Normal sequencing is upcoming.
 String routeStopLabel(
   Map<String, dynamic> stop, {
   required String? routeStatus,
@@ -181,8 +181,6 @@ String routeStopLabel(
         ? 'Current pickup'
         : 'Next pickup — not started';
   }
-  // The backend's next executable stop while an unresolved earlier pickup
-  // blocks dispatch (PREVIOUS_PICKUP_UNRESOLVED from check_remaining).
   if (blockedNextTaskId != null && stop['task_id'] == blockedNextTaskId) {
     return 'Next pickup — blocked';
   }

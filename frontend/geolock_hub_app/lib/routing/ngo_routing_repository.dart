@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../claim_card.dart';
 import '../supabase_config.dart';
+import 'pickup_contact.dart';
 import 'routing_worker_client.dart';
 import 'routing_feedback.dart';
 
@@ -99,6 +101,7 @@ class NgoRoutingRepository {
     this.authorizationReader,
     this.authorizationCapabilities,
     this.plannerConfigurationError,
+    this.pickupPhotoUrl,
   }) : identityChanges = identityChanges ?? const Stream.empty();
 
   factory NgoRoutingRepository.live() {
@@ -138,6 +141,9 @@ class NgoRoutingRepository {
       },
       identity: () => client.auth.currentUser?.id,
       identityChanges: client.auth.onAuthStateChange.map((_) {}),
+      pickupPhotoUrl: (path) => client.storage
+          .from('geolock-donation-images')
+          .createSignedUrl(path, 60),
       plannerConfigurationError: configurationError,
       plannerReady: direct?.checkReady,
       combinedPlanner: devCall(direct?.planAndAuthorize),
@@ -177,6 +183,7 @@ class NgoRoutingRepository {
   }
 
   final RpcCall _rpc;
+  final Future<String> Function(String path)? pickupPhotoUrl;
   final String? plannerConfigurationError;
   String get plannerConfigurationMessage => switch (plannerConfigurationError) {
     'PLANNER_DEV_BUILD_REQUIRED' =>
@@ -768,6 +775,24 @@ class NgoRoutingRepository {
     return result;
   }
 
+  /// Contact of the route's current pickup: the donor (household) or the
+  /// community hub (hub batch). The database decides who may see it; any
+  /// refusal throws. Memory only: never stored.
+  Future<PickupContact> currentPickupContact(String route, String task) async {
+    final rows = routingRows(
+      await _call('get_my_current_pickup_contact', {
+        'p_route': route,
+        'p_task': task,
+      }),
+    );
+    if (rows.length != 1 || rows.single['task_id'] != task) {
+      throw const FormatException(
+        'Pickup contact did not match the current stop.',
+      );
+    }
+    return PickupContact.fromRow(rows.single);
+  }
+
   Map<String, dynamic> _owned(Object? value, String owner) {
     final row = routingObject(value);
     if ((!row.containsKey('ngo_id') && !row.containsKey('ngo_user_id')) ||
@@ -794,6 +819,16 @@ class NgoRoutingRepository {
     if (identity != owner) throw StateError('Account changed.');
     final value = prefs.getString('ngo_vehicle_registration_$owner');
     return value == null ? {} : routingObject(jsonDecode(value));
+  }
+
+  Future<bool> hasVerifiedVehicleDepot() async {
+    final owner = identity;
+    if (owner == null) throw StateError('Sign in as an NGO.');
+    final profile = routingObject(await _call('get_my_profile'));
+    if (identity != owner || profile['user_id'] != owner) {
+      throw StateError('Account changed.');
+    }
+    return profile['role'] == 'NGO' && profile['location_status'] == 'VERIFIED';
   }
 
   Future<void> register(Map<String, dynamic> fields) async {
@@ -874,47 +909,60 @@ class NgoRoutingRepository {
   /// Owned display reads only. A missing address never changes plan authority.
   Future<Map<String, Map<String, dynamic>>> pickupDescriptions(
     List<Map<String, dynamic>> tasks,
+    List<Map<String, dynamic>> claimCards,
   ) async {
     final owner = identity;
+    if (owner == null) return {};
+    final cards = {
+      for (final row in claimCards)
+        if (row['claim_id'] is String) row['claim_id']: ClaimCard.fromJson(row),
+    };
     final result = <String, Map<String, dynamic>>{};
     final deadline = DateTime.now().add(const Duration(seconds: 8));
-    final titles = <String, dynamic>{};
-    if (tasks.any((t) => t['claim_id'] is String)) {
-      try {
-        for (final card in await claimedPickups().timeout(
-          const Duration(seconds: 2),
-        )) {
-          titles[card['claim_id'] as String] = card['title'];
-        }
-      } catch (_) {
-        /* Display metadata is optional; no planning retry. */
-      }
-    }
     for (final task in tasks.take(100)) {
       final remaining = deadline.difference(DateTime.now());
       if (identity != owner || remaining <= Duration.zero) break;
-      if (task['claim_id'] is! String || task['task_id'] is! String) continue;
+      final taskId = task['task_id'];
+      final card = cards[task['claim_id']];
+      if (taskId is! String ||
+          card == null ||
+          !card.isValidActive ||
+          (task['listing_id'] != null &&
+              task['listing_id'] != card.listingId) ||
+          (task['source_type'] != null &&
+              task['source_type'] != card.sourceType)) {
+        continue;
+      }
       try {
         final detail = routingObject(
           await _call('get_claimed_listing_detail', {
-            'p_claim': task['claim_id'],
+            'p_claim': card.claimId,
           }).timeout(
             remaining < const Duration(seconds: 2)
                 ? remaining
                 : const Duration(seconds: 2),
           ),
         );
-        if (detail['claim_id'] != task['claim_id']) continue;
-        if (task['listing_id'] != null &&
-            detail['listing_id'] != task['listing_id']) {
+        if (detail['claim_id'] != card.claimId ||
+            detail['listing_id'] != card.listingId ||
+            detail['source_type'] != card.sourceType) {
           continue;
         }
-        result[task['task_id'] as String] = {
-          'title': titles[task['claim_id']],
+        final donationIds = detail['donation_ids'];
+        result[taskId] = {
+          'listing_id': card.listingId,
+          'source_type': card.sourceType,
+          'title': card.title,
           'pickup_address': detail['pickup_address'],
+          if (card.sourceType == 'DIRECT_DONATION' &&
+              donationIds is List &&
+              donationIds.length == 1)
+            'donation_id': donationIds.single,
+          if (card.sourceType == 'HUB_BATCH' && detail['batch_id'] is String)
+            'batch_id': detail['batch_id'],
         };
       } catch (_) {
-        // Keep the independently validated result; never retry planning for UI metadata.
+        // Keep the validated plan and all actions independent of display reads.
       }
     }
     return identity == owner ? result : {};
@@ -1138,9 +1186,11 @@ class NgoRoutingRepository {
     }
     final previous = await pendingPlanning();
     if (previous.isNotEmpty &&
-        {'rejected', 'candidate_ready', 'infeasible'}.contains(
-          previous['status'],
-        )) {
+        {
+          'rejected',
+          'candidate_ready',
+          'infeasible',
+        }.contains(previous['status'])) {
       // Archives the finished advisory request locally; nothing is sent.
       await clearFinishedPlanning();
     }
@@ -1278,7 +1328,9 @@ class NgoRoutingRepository {
     }
     final request = saved ?? const Uuid().v4();
     if (identity != owner || !await prefs.setString(key, request)) {
-      throw StateError('Cannot preserve the route start request. Nothing sent.');
+      throw StateError(
+        'Cannot preserve the route start request. Nothing sent.',
+      );
     }
     try {
       final receipt = _acceptStart(

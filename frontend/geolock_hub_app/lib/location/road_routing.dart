@@ -1,10 +1,22 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'service_area.dart';
+
 /// Whether a picked location must be reachable from the road network.
 ///
 /// The app only previews road access; the database snaps the stored location
 /// to a road node itself and never accepts a node chosen by the client.
 enum RoadAccessRequirement { none, required }
+
+/// Shown when a location is outside the area of the approved road network.
+const outsideServiceAreaMessage =
+    'This location is outside the current service area. GeoLock Hub '
+    'currently supports ${ServiceArea.regionNames} only.';
+
+/// Shown when a location is in the service area but too far from a road.
+const noNearbyRoadMessage =
+    'No reachable road found nearby. Move the pin closer to a road vehicles '
+    'can access.';
 
 class RoadAccessResult {
   final bool routable;
@@ -12,11 +24,16 @@ class RoadAccessResult {
   final int maxSnapDistanceM;
   final String? reasonCode;
 
+  /// The point is outside the service area, so no road node can be found.
+  /// Only changes the wording; [routable] still comes from the server.
+  final bool outsideServiceArea;
+
   const RoadAccessResult({
     required this.routable,
     this.snapDistanceM,
     this.maxSnapDistanceM = 500,
     this.reasonCode,
+    this.outsideServiceArea = false,
   });
 
   factory RoadAccessResult.fromJson(Map<String, dynamic> json) =>
@@ -25,13 +42,34 @@ class RoadAccessResult {
         snapDistanceM: (json['snap_distance_m'] as num?)?.toDouble(),
         maxSnapDistanceM: (json['max_snap_distance_m'] as num?)?.toInt() ?? 500,
         reasonCode: json['reason_code']?.toString(),
+        // preview_location_routing reports one code for both cases today; a
+        // dedicated code is used as soon as the server sends one.
+        outsideServiceArea: json['reason_code'] == 'OUTSIDE_SERVICE_AREA',
       );
 
-  /// Short donor-facing summary, e.g. "35 m from a drivable road".
+  /// Adds the outside-service-area wording for an unroutable point that is
+  /// clearly outside [ServiceArea]. The server result is otherwise unchanged.
+  RoadAccessResult forPoint(double latitude, double longitude) {
+    if (routable ||
+        outsideServiceArea ||
+        !ServiceArea.isClearlyOutside(latitude, longitude)) {
+      return this;
+    }
+    return RoadAccessResult(
+      routable: false,
+      snapDistanceM: snapDistanceM,
+      maxSnapDistanceM: maxSnapDistanceM,
+      reasonCode: reasonCode,
+      outsideServiceArea: true,
+    );
+  }
+
+  /// Short user-facing summary, e.g. "35 m from a drivable road".
   String get summary => routable
       ? '${(snapDistanceM ?? 0).round()} m from a drivable road'
-      : 'No drivable road within $maxSnapDistanceM m'
-            '${reasonCode == null ? '' : ' ($reasonCode)'}';
+      : outsideServiceArea
+      ? outsideServiceAreaMessage
+      : noNearbyRoadMessage;
 }
 
 typedef RoadAccessCheck =
@@ -49,7 +87,9 @@ Future<RoadAccessResult> previewLocationRouting(
   if (response is! Map) {
     throw const FormatException('Invalid road access response.');
   }
-  return RoadAccessResult.fromJson(Map<String, dynamic>.from(response));
+  return RoadAccessResult.fromJson(
+    Map<String, dynamic>.from(response),
+  ).forPoint(latitude, longitude);
 }
 
 /// Explains listing_routing_status / road_node_status values from the server.

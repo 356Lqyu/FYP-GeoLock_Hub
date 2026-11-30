@@ -56,11 +56,13 @@ class RoutingDiagnosticsPage extends StatefulWidget {
     required this.planning,
     this.initialHealth,
     this.initialHealthFailed = false,
+    this.onConnectionChecked,
   });
   final NgoRoutingRepository repository;
   final Map<String, dynamic> operation, planning;
   final String? initialHealth;
   final bool initialHealthFailed;
+  final void Function(String message, bool failed)? onConnectionChecked;
   @override
   State<RoutingDiagnosticsPage> createState() => _RoutingDiagnosticsPageState();
 }
@@ -158,6 +160,7 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
         _connectionFailed = failed;
         _connectionDetails = details;
       });
+      widget.onConnectionChecked?.call(result, failed);
     }
   });
 

@@ -1,3 +1,5 @@
+import '../ui/myt_timestamp.dart';
+
 /// Presentation only. Never use formatted values for routing or authorization.
 String routeStatusLabel(Object? status) => switch (status) {
   'AUTHORISED' => 'Authorised',
@@ -8,37 +10,8 @@ String routeStatusLabel(Object? status) => switch (status) {
   _ => 'Status unavailable',
 };
 
-String routeMytTime(Object? value, {String missing = 'Time unavailable'}) {
-  DateTime? instant;
-  if (value is DateTime) {
-    instant = value.toUtc();
-  } else if (value is String) {
-    final text = value.trim();
-    // Reject timezone-less strings rather than interpret them in the phone zone.
-    if (!RegExp(r'(?:[zZ]|[+-]\d{2}:?\d{2})$').hasMatch(text)) return missing;
-    instant = DateTime.tryParse(text)?.toUtc();
-  }
-  if (instant == null) return missing;
-  // Asia/Kuala_Lumpur is UTC+08:00 for these contemporary routing timestamps.
-  // Render the shifted fields directly; never call toLocal() on the phone.
-  final myt = instant.add(const Duration(hours: 8));
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${myt.day} ${months[myt.month - 1]} ${myt.year}, ${two(myt.hour)}:${two(myt.minute)} MYT';
-}
+String routeMytTime(Object? value, {String missing = 'Time unavailable'}) =>
+    mytTimestamp(value) ?? missing;
 
 String routeDisplayAddress(Object? value) {
   if (value is! String || value.trim().isEmpty) return 'Address unavailable';

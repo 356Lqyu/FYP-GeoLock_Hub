@@ -24,15 +24,16 @@ class IntegrationInput:
     excluded_observations: tuple
 
 
-# Pickup-time rule (policy v3). Must equal SQL routing_private.permitted_pickup_interval
+# Versioned pickup-time rules. Must equal SQL routing_private.permitted_pickup_interval
 # and routing_private.restrict_to_pickup_hours exactly. Policies without the key
 # (v1/v2 snapshots) keep the original window, unchanged.
 PICKUP_TIME_RULE = 'HUB_OPERATING_HOURS_DIRECT_0900_1800'
+PICKUP_TIME_RULE_2100 = 'HUB_OPERATING_HOURS_DIRECT_0900_2100'
+_DIRECT_PICKUP_CLOSE = {PICKUP_TIME_RULE: '18:00', PICKUP_TIME_RULE_2100: '21:00'}
 _MYT = timezone(timedelta(hours=8))  # Asia/Kuala_Lumpur has no daylight saving time
 _DAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 _OPEN = re.compile(r'([01][0-9]|2[0-3]):[0-5][0-9]')
 _CLOSE = re.compile(r'(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)')
-DIRECT_PICKUP_HOURS = (('09:00', '18:00'),)
 
 
 def _valid_hours(hours):
@@ -58,7 +59,7 @@ def _valid_hours(hours):
     return count > 0
 
 
-def permitted_pickup_interval(direct, hub, start, end, service):
+def permitted_pickup_interval(direct, hub, start, end, service, *, pickup_rule=PICKUP_TIME_RULE):
     """Earliest permitted interval overlapping [start, end] for >= service minutes, or None."""
     need = timedelta(minutes=service)
     first = start.astimezone(_MYT).date() - timedelta(days=1)
@@ -73,7 +74,7 @@ def permitted_pickup_interval(direct, hub, start, end, service):
     found = []
     day = first
     while day <= last:
-        rows = DIRECT_PICKUP_HOURS if direct else [(iv['open'], iv['close']) for iv in weekly.get(_DAYS[day.weekday()], [])]
+        rows = (('09:00', _DIRECT_PICKUP_CLOSE[pickup_rule]),) if direct else [(iv['open'], iv['close']) for iv in weekly.get(_DAYS[day.weekday()], [])]
         for o, c in rows:
             midnight = datetime(day.year, day.month, day.day, tzinfo=_MYT)
             s = midnight + timedelta(hours=int(o[:2]), minutes=int(o[3:]))
@@ -114,7 +115,7 @@ def prepare_bundle(bundle):
     require(lease_rule in (None, PER_TASK_LEASE_ADMISSION), 'UNSUPPORTED_LEASE_ADMISSION')
     per_task = lease_rule == PER_TASK_LEASE_ADMISSION
     pickup_rule = policy.get('pickup_time_rule')
-    require(pickup_rule in (None, PICKUP_TIME_RULE), 'UNSUPPORTED_PICKUP_TIME_RULE')
+    require(pickup_rule in (None, *_DIRECT_PICKUP_CLOSE), 'UNSUPPORTED_PICKUP_TIME_RULE')
     matrix = m['body']
     require(matrix['source_kind'] == 'OPERATIONAL_ROAD_NETWORK', 'OPERATIONAL_MATRIX_REQUIRED')
     net = matrix['network_snapshot_id']
@@ -161,12 +162,12 @@ def prepare_bundle(bundle):
         window_start, window_end = max(starts), min(ends)
         provenance = 'Explicit policy '+s['policy_id']+' intersected with captured donor/listing windows'
         if pickup_rule is not None:
-            permitted = permitted_pickup_interval(direct, None if direct else obs['hub'], window_start, window_end, service)
+            permitted = permitted_pickup_interval(direct, None if direct else obs['hub'], window_start, window_end, service, pickup_rule=pickup_rule)
             if permitted is None:
                 excluded.append((t['task_id'],'NO_SERVICE_WINDOW_IN_HORIZON'))
                 continue
             window_start, window_end = permitted
-            provenance += ' and ' + ('household pickup hours 09:00-18:00 Asia/Kuala_Lumpur' if direct else 'captured hub operating hours')
+            provenance += ' and ' + (f'household pickup hours 09:00-{_DIRECT_PICKUP_CLOSE[pickup_rule]} Asia/Kuala_Lumpur' if direct else 'captured hub operating hours')
         if window_end-window_start<timedelta(minutes=service) or window_end<=window_start:
             excluded.append((t['task_id'],'NO_SERVICE_WINDOW_IN_HORIZON'))
             continue

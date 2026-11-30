@@ -14,6 +14,7 @@ import 'donation_status.dart';
 import 'location/road_routing.dart';
 import 'location/location_picker_page.dart';
 import 'location/location_result.dart';
+import 'location/saved_addresses.dart';
 import 'routing/ngo_routes_page.dart';
 import 'routing/claim_coordination.dart';
 import 'routing/reconciliation_status.dart';
@@ -28,6 +29,7 @@ import 'hub_admin/hub_service_rules_page.dart';
 import 'hub_admin/hub_widgets.dart';
 import 'ui/donation_card_content.dart';
 import 'ui/geolock_role_style.dart';
+import 'ui/myt_timestamp.dart';
 
 const _mint = Color(0xffedfbf7);
 const _green = Color(0xff2f806c);
@@ -738,6 +740,7 @@ class _DonorMyDonationsPageState extends State<DonorMyDonationsPage> {
                       .length;
                   return '$filter ($count)';
                 }
+
                 return SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
@@ -952,9 +955,15 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _claimReader = ClaimCardsController(
-      load: () =>
-          widget.claimsLoader?.call() ??
-          _dashboardDb.rpc('get_my_claim_cards_v2'),
+      load: () async {
+        try {
+          return await (widget.claimsLoader?.call() ??
+              _dashboardDb.rpc('get_my_claim_cards_v2'));
+        } catch (error) {
+          logNgoReadFailure('Dashboard claims', error);
+          rethrow;
+        }
+      },
       identity: () => widget.claimsLoader != null
           ? 'injected'
           : _dashboardDb.auth.currentUser?.id,
@@ -1018,15 +1027,20 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
     // The card RPC returns the fields rendered by ListingPreviewCard. The
     // legacy discover_eligible_listings RPC omits titles, images and routing
     // readiness, so using it here produced incomplete dashboard cards.
-    final rows = widget.listingsLoader == null
-        ? await _dashboardDb.rpc('discover_eligible_listing_cards_v2')
-        : await widget.listingsLoader!();
-    if (rows is! List) {
-      throw const FormatException(
-        'Listing discovery returned an invalid response.',
-      );
+    try {
+      final rows = widget.listingsLoader == null
+          ? await _dashboardDb.rpc('discover_eligible_listing_cards_v2')
+          : await widget.listingsLoader!();
+      if (rows is! List) {
+        throw const FormatException(
+          'Listing discovery returned an invalid response.',
+        );
+      }
+      return rows.map((r) => Map<String, dynamic>.from(r as Map)).toList();
+    } catch (error) {
+      logNgoReadFailure('Dashboard recommendations', error);
+      rethrow;
     }
-    return rows.map((r) => Map<String, dynamic>.from(r as Map)).toList();
   }
 
   Future<bool> _loadTrustedRouting() async {
@@ -1075,8 +1089,8 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
             builder: (context, l) {
               if (_claimReader.error != null || l.hasError) {
                 return DashboardErrorCard(
-                  message:
-                      'NGO counts require the secure claim-history read RPC and eligible-listing discovery.\n${_claimReader.error ?? l.error}',
+                  message: 'Unable to load your dashboard.',
+                  detail: 'Check your connection and try again.',
                   onRetry: _refresh,
                 );
               }
@@ -1141,9 +1155,7 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
               child: ListTile(
                 leading: Icon(Icons.route_outlined, color: _green),
                 title: Text('Claiming is unavailable'),
-                subtitle: Text(
-                  'An approved operational road graph is not confirmed. Discovery results are not presented as claimable.',
-                ),
+                subtitle: Text('We could not verify the road network.'),
               ),
             );
           },
@@ -1161,7 +1173,7 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return DashboardErrorCard(
-                message: 'Eligible listings unavailable: ${snapshot.error}',
+                message: 'Unable to load recommendations.',
                 onRetry: _refresh,
               );
             }
@@ -1977,16 +1989,63 @@ class NgoPickupsPage extends StatelessWidget {
       : NgoRoutesPage(refreshSignal: refreshSignal);
 }
 
+/// Donor impact numbers, all derived from get_my_donation_dashboard_v2 rows.
+class DonorImpactSummary {
+  final int submitted;
+  final int active;
+  final int collected;
+  final int cancelled;
+  final int directPickup;
+  final int hubCollection;
+  final double collectedKg;
+
+  const DonorImpactSummary({
+    required this.submitted,
+    required this.active,
+    required this.collected,
+    required this.cancelled,
+    required this.directPickup,
+    required this.hubCollection,
+    required this.collectedKg,
+  });
+
+  factory DonorImpactSummary.fromRows(List<Map<String, dynamic>> rows) {
+    int count(bool Function(Map<String, dynamic>) test) =>
+        rows.where(test).length;
+    bool isCollected(Map<String, dynamic> row) =>
+        row['donation_status'] == 'COLLECTED';
+    bool isCancelled(Map<String, dynamic> row) =>
+        row['donation_status'] == 'CANCELLED';
+    return DonorImpactSummary(
+      submitted: rows.length,
+      active: count((row) => !isCollected(row) && !isCancelled(row)),
+      collected: count(isCollected),
+      cancelled: count(isCancelled),
+      directPickup: count((row) => row['collection_path'] == 'DIRECT_PICKUP'),
+      hubCollection: count((row) => row['collection_path'] == 'HUB_COLLECTION'),
+      collectedKg: rows
+          .where(isCollected)
+          .fold<double>(0, (sum, row) => sum + _number(row['total_weight_kg'])),
+    );
+  }
+}
+
 class DonorImpactPage extends StatefulWidget {
-  const DonorImpactPage({super.key});
+  /// Overrides get_my_donation_dashboard_v2 (used by tests).
+  final Future<Object?> Function()? dashboardLoader;
+  const DonorImpactPage({super.key, this.dashboardLoader});
   @override
   State<DonorImpactPage> createState() => _DonorImpactPageState();
 }
 
 class _DonorImpactPageState extends State<DonorImpactPage> {
+  static const basisText = 'Based on confirmed collected donations.';
+
   late Future<List<Map<String, dynamic>>> _data = _load();
   Future<List<Map<String, dynamic>>> _load() async {
-    final rows = await _dashboardDb.rpc('get_my_donation_dashboard_v2');
+    final rows = widget.dashboardLoader == null
+        ? await _dashboardDb.rpc('get_my_donation_dashboard_v2')
+        : await widget.dashboardLoader!();
     if (rows is! List) {
       throw const FormatException(
         'Donor dashboard RPC returned an invalid response.',
@@ -2020,43 +2079,104 @@ class _DonorImpactPageState extends State<DonorImpactPage> {
           body: const Center(child: CircularProgressIndicator()),
         );
       }
-      final collected = snapshot.data!
-          .where((d) => d['donation_status'] == 'COLLECTED')
-          .toList();
-      final kg = collected.fold<double>(
-        0,
-        (sum, d) => sum + _number(d['total_weight_kg']),
-      );
-      return ListView(
-        padding: const EdgeInsets.all(16),
+      final summary = DonorImpactSummary.fromRows(snapshot.data!);
+      final theme = Theme.of(context);
+      Widget pair(Widget first, Widget second) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const GeoLockHeader(compact: true),
-          const SizedBox(height: 24),
-          Text(
-            'Your Impact',
-            style: Theme.of(
-              context,
-            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 10),
-          DashboardStatCard(
-            label: 'Collected donations',
-            value: '${collected.length}',
-            icon: Icons.volunteer_activism_outlined,
-            wide: true,
-          ),
-          const SizedBox(height: 10),
-          DashboardStatCard(
-            label: 'Weight collected',
-            value: '${kg.toStringAsFixed(1)} kg',
-            icon: Icons.scale_outlined,
-            wide: true,
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'These totals reflect donation records marked COLLECTED by the backend. No environmental or beneficiary impact is inferred.',
-          ),
+          Expanded(child: first),
+          const SizedBox(width: 10),
+          Expanded(child: second),
         ],
+      );
+      Widget sectionTitle(String text) => Padding(
+        padding: const EdgeInsets.only(top: 22, bottom: 10),
+        child: Text(
+          text,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+      return RefreshIndicator(
+        onRefresh: () async {
+          final next = _load();
+          setState(() => _data = next);
+          try {
+            await next;
+          } catch (_) {
+            // The FutureBuilder shows the error with a Retry button.
+          }
+        },
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const GeoLockHeader(compact: true),
+            const SizedBox(height: 24),
+            Text(
+              'Your Impact',
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 10),
+            DashboardStatCard(
+              label: 'Collected donations',
+              value: '${summary.collected}',
+              icon: Icons.volunteer_activism_outlined,
+              wide: true,
+            ),
+            const SizedBox(height: 10),
+            DashboardStatCard(
+              label: 'Weight collected',
+              value: '${summary.collectedKg.toStringAsFixed(1)} kg',
+              icon: Icons.scale_outlined,
+              wide: true,
+            ),
+            const SizedBox(height: 8),
+            Text(basisText, style: theme.textTheme.bodySmall),
+            sectionTitle('Your donations'),
+            pair(
+              DashboardStatCard(
+                label: 'Submitted',
+                value: '${summary.submitted}',
+                icon: Icons.inventory_2_outlined,
+                wrapLabel: true,
+              ),
+              DashboardStatCard(
+                label: 'Active',
+                value: '${summary.active}',
+                icon: Icons.pending_actions_outlined,
+                wrapLabel: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            pair(
+              DashboardStatCard(
+                label: 'Direct pickup',
+                value: '${summary.directPickup}',
+                icon: Icons.local_shipping_outlined,
+                wrapLabel: true,
+              ),
+              DashboardStatCard(
+                label: 'Hub collection',
+                value: '${summary.hubCollection}',
+                icon: Icons.home_work_outlined,
+                wrapLabel: true,
+              ),
+            ),
+            if (summary.cancelled > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '${summary.cancelled} cancelled '
+                  '${summary.cancelled == 1 ? 'donation is' : 'donations are'} '
+                  'not counted as active.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+          ],
+        ),
       );
     },
   );
@@ -2196,7 +2316,9 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
                 keyboardType: TextInputType.text,
                 inputAction: TextInputAction.done,
               ),
-            const Text('Email address and account role cannot be changed here.'),
+            const Text(
+              'Email address and account role cannot be changed here.',
+            ),
           ],
         ),
       );
@@ -2288,7 +2410,9 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
               label: 'Storage capacity (kg)',
               initialValue: capacity,
               onChanged: (value) => capacity = value,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
               inputAction: TextInputAction.done,
               helperText: '50\u2013250 kg',
               suffixText: 'kg',
@@ -2622,14 +2746,26 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
           ],
           if (widget.role == 'DONOR')
             _ProfileSection(
-              title: 'Donor account',
-              icon: Icons.volunteer_activism_outlined,
-              children: const [
-                Padding(
+              title: 'Saved addresses',
+              icon: Icons.bookmark_outline,
+              children: [
+                const Padding(
                   padding: EdgeInsets.only(top: 10),
                   child: Text(
-                    'Pickup details are provided with each donation. Your account does not store a permanent pickup address.',
+                    'Save pickup addresses to reuse them when you create a '
+                    'donation. They are kept on this device only.',
                   ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const SavedAddressesPage(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.bookmarks_outlined),
+                  label: const Text('Manage saved addresses'),
                 ),
               ],
             ),
@@ -2675,13 +2811,7 @@ String _profileInitials(String name) {
   return initials.isEmpty ? '?' : initials;
 }
 
-String _profileDate(Object? value) {
-  final parsed = value == null ? null : DateTime.tryParse(value.toString());
-  if (parsed == null) return 'Not available';
-  final local = parsed.toLocal();
-  return '${local.day.toString().padLeft(2, '0')}/'
-      '${local.month.toString().padLeft(2, '0')}/${local.year}';
-}
+String _profileDate(Object? value) => mytTimestamp(value) ?? 'Not available';
 
 class _DonorEditProfileDialog extends StatefulWidget {
   const _DonorEditProfileDialog({
@@ -3557,10 +3687,12 @@ class EmptyStateCard extends StatelessWidget {
 
 class DashboardErrorCard extends StatelessWidget {
   final String message;
+  final String? detail;
   final VoidCallback onRetry;
   const DashboardErrorCard({
     super.key,
     required this.message,
+    this.detail,
     required this.onRetry,
   });
   @override
@@ -3572,6 +3704,7 @@ class DashboardErrorCard extends StatelessWidget {
           const Icon(Icons.cloud_off_outlined, color: _green),
           const SizedBox(height: 8),
           Text(message, textAlign: TextAlign.center),
+          if (detail != null) Text(detail!, textAlign: TextAlign.center),
           const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: onRetry,

@@ -10,6 +10,7 @@ import 'package:geolock_hub_app/donation_photo_rules.dart';
 import 'package:geolock_hub_app/location/location_picker_page.dart';
 import 'package:geolock_hub_app/location/location_result.dart';
 import 'package:geolock_hub_app/location/road_routing.dart';
+import 'package:geolock_hub_app/location/saved_addresses.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image_picker/image_picker.dart';
@@ -333,11 +334,21 @@ void main() {
     await tester.pump();
     expect(submitButton().onPressed, isNull);
     // The new item is marked as needing a photo; item 1 already has one.
-    expect(find.text('Add a photo to item 2.'), findsOneWidget);
-    expect(find.text('Photo required'), findsOneWidget);
+    expect(find.text('Photos added: 1 of 2'), findsOneWidget);
+    expect(find.text('Required'), findsOneWidget);
+    expect(find.text('Add photo'), findsOneWidget);
+    expect(find.text('Change photo'), findsOneWidget);
+    // One short requirement line per photo section, no repeated warnings.
+    expect(
+      find.textContaining('1 photo required for each item'),
+      findsNWidgets(2),
+    );
+    expect(find.text('Add a photo to item 2.'), findsNothing);
+    expect(find.text('Photo required'), findsNothing);
     await tester.tap(find.byIcon(Icons.delete_outline).last);
     await tester.pump();
-    expect(find.text('Photo required'), findsNothing);
+    expect(find.text('Required'), findsNothing);
+    expect(find.textContaining('Photos added'), findsNothing);
     final submit = submitButton().onPressed!;
     submit();
     submit();
@@ -391,8 +402,8 @@ void main() {
     await tester.pump();
     expect(state.items.single.photo, isNull);
     expect(state.createRequestId, isNot(requestBefore));
-    expect(find.text('Add a photo to item 1.'), findsOneWidget);
-    expect(find.text('Photo required'), findsOneWidget);
+    expect(find.text('Required'), findsOneWidget);
+    expect(find.text('Add photo'), findsOneWidget);
     expect(submitButton().onPressed, isNull);
 
     // Choosing a replacement photo enables Submit again (all other fields valid).
@@ -401,8 +412,8 @@ void main() {
       file: XFile('web/icons/Icon-512.png'),
     );
     await edit('Description', 'Clean and packed, new photo');
-    expect(find.text('Photo required'), findsNothing);
-    expect(find.text('Add a photo to item 1.'), findsNothing);
+    expect(find.text('Required'), findsNothing);
+    expect(find.text('Change photo'), findsOneWidget);
     expect(submitButton().onPressed, isNotNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -499,7 +510,9 @@ void main() {
     );
     await tester.pump();
     expect(submitButton().onPressed, isNull);
-    expect(_photoButton(tester, 'Add item photo').onPressed, isNull);
+    expect(_photoButton(tester, 'Add photo').onPressed, isNull);
+    // No missing-photo marker while photos are still copying.
+    expect(find.text('Required'), findsNothing);
     state.pickupLocation = priorLocation;
 
     final copiedPhoto = DonationPhotoSelection(
@@ -509,7 +522,7 @@ void main() {
     copy.complete([copiedPhoto]);
     await tester.pumpAndSettle();
     expect(state.items.single.photo, copiedPhoto);
-    expect(find.text('Item photo'), findsOneWidget);
+    expect(find.text('Change photo'), findsOneWidget);
     expect(submitButton().onPressed, isNull);
 
     state.pickupLocation = const LocationResult(
@@ -591,9 +604,8 @@ void main() {
     expect(state.items.single.photo, isNull);
     expect(find.textContaining('Its photos are not copied'), findsOneWidget);
     expect(find.textContaining('add a photo to every item'), findsOneWidget);
-    expect(find.text('Add a photo to item 1.'), findsOneWidget);
-    expect(find.text('Photo required'), findsOneWidget);
-    expect(_photoButton(tester, 'Add item photo').onPressed, isNotNull);
+    expect(find.text('Required'), findsOneWidget);
+    expect(_photoButton(tester, 'Add photo').onPressed, isNotNull);
 
     FilledButton submitButton() => tester.widget<FilledButton>(
       find.widgetWithText(FilledButton, 'Submit Donation'),
@@ -696,8 +708,8 @@ void main() {
       find.textContaining('1 item photo could not be copied'),
       findsOneWidget,
     );
-    expect(find.text('Add a photo to item 2.'), findsOneWidget);
-    expect(find.text('Photo required'), findsOneWidget);
+    expect(find.text('Photos added: 1 of 2'), findsOneWidget);
+    expect(find.text('Required'), findsOneWidget);
 
     FilledButton submitButton() => tester.widget<FilledButton>(
       find.widgetWithText(FilledButton, 'Submit Donation'),
@@ -725,7 +737,8 @@ void main() {
       'Clothes again, replacement photo',
     );
     await tester.pump();
-    expect(find.text('Photo required'), findsNothing);
+    expect(find.text('Required'), findsNothing);
+    expect(find.text('Photos added: 2 of 2'), findsOneWidget);
     expect(submitButton().onPressed, isNotNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -793,7 +806,7 @@ void main() {
       await tester.pump();
     }
     expect(state.items, hasLength(3));
-    expect(find.text('Add item photo'), findsNWidgets(3));
+    expect(find.text('Add photo'), findsNWidgets(3));
     final names = ['Rice', 'Notebooks', 'Clothes'];
     for (var i = 0; i < 3; i++) {
       state.items[i].name.text = names[i];
@@ -814,8 +827,10 @@ void main() {
     // Every item is complete, but no item has a photo yet.
     expect(submitButton().onPressed, isNull);
 
-    expect(find.text('Add a photo to items 1, 2 and 3.'), findsOneWidget);
-    expect(find.text('Photo required'), findsNWidgets(3));
+    expect(find.text('Photos added: 0 of 3'), findsOneWidget);
+    expect(find.text('Required'), findsNWidgets(3));
+    // Only item 1 is marked as the donation cover.
+    expect(find.textContaining('donation cover.'), findsNWidgets(2));
 
     // Items 2 and 3 get photos; item 1 (Rice) still has none, so Submit stays off.
     state.items[1].photo = DonationPhotoSelection(
@@ -831,10 +846,10 @@ void main() {
       'Packed and labelled',
     );
     await tester.pump();
-    expect(find.text('Add item photo'), findsOneWidget);
-    expect(find.text('Item photo'), findsNWidgets(2));
-    expect(find.text('Add a photo to item 1.'), findsOneWidget);
-    expect(find.text('Photo required'), findsOneWidget);
+    expect(find.text('Add photo'), findsOneWidget);
+    expect(find.text('Change photo'), findsNWidgets(2));
+    expect(find.text('Photos added: 2 of 3'), findsOneWidget);
+    expect(find.text('Required'), findsOneWidget);
     expect(submitButton().onPressed, isNull);
 
     // With a photo on every item, Submit is enabled.
@@ -847,9 +862,9 @@ void main() {
       'Packed, labelled and photographed',
     );
     await tester.pump();
-    expect(find.text('Add item photo'), findsNothing);
-    expect(find.text('Item photo'), findsNWidgets(3));
-    expect(find.text('Photo required'), findsNothing);
+    expect(find.text('Add photo'), findsNothing);
+    expect(find.text('Change photo'), findsNWidgets(3));
+    expect(find.text('Required'), findsNothing);
     expect(submitButton().onPressed, isNotNull);
 
     Future<void> submitAndWait(int expected) async {
@@ -893,7 +908,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.delete_outline).first);
     await tester.pump();
     expect(state.items, hasLength(2));
-    expect(find.text('Photo required'), findsNothing);
+    expect(find.text('Required'), findsNothing);
     await submitAndWait(2);
     final second = submissions[1];
     final renumbered = (second['p_items'] as List).cast<Map>();
@@ -914,6 +929,208 @@ void main() {
       renumbered[1]['photo']['storage_path'],
       endsWith('/$clothesPhoto.png'),
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a saved address is checked for road access again before it '
+      'becomes the pickup location', (tester) async {
+    const category = 'ea085f22-e2d4-4fa0-93db-e516b12b8c28';
+    final checked = <(double, double)>[];
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 2400);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await _initOfflineSupabase(tester, (request) async {
+      final path = request.url.path;
+      if (path.endsWith('/get_active_donation_categories')) {
+        return _json([
+          {'category_id': category, 'category_name': 'Clothing'},
+        ], request: request);
+      }
+      throw StateError('Unexpected mock request: $path');
+    });
+    final store = SavedAddressStore(currentUserId: () => 'saved-address-donor');
+    await tester.runAsync(() async {
+      await store.add(
+        'Melaka shop',
+        const LocationResult(
+          address: 'Jonker Street, Melaka',
+          latitude: 2.1951,
+          longitude: 102.2470,
+          method: LocationSelectionMethod.mapPin,
+        ),
+      );
+      await store.add(
+        'Home',
+        const LocationResult(
+          address: 'Jalan Ampang, Kuala Lumpur',
+          latitude: 3.1579,
+          longitude: 101.7123,
+          method: LocationSelectionMethod.mapPin,
+        ),
+      );
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreateDonationPage(
+          savedAddressStore: store,
+          roadAccessCheck: (lat, lng) async {
+            checked.add((lat, lng));
+            // Only the Kuala Lumpur address is next to a road.
+            return lat > 3
+                ? const RoadAccessResult(routable: true, snapDistanceM: 18)
+                : const RoadAccessResult(
+                    routable: false,
+                    reasonCode: 'NO_DRIVABLE_NODE_WITHIN_500M',
+                  );
+          },
+        ),
+      ),
+    );
+    final dynamic state = tester.state(find.byType(CreateDonationPage));
+    await tester.runAsync(() async {
+      await (state.categories as Future<List<DonationCategory>>).timeout(
+        const Duration(seconds: 5),
+      );
+    });
+    await tester.pumpAndSettle();
+    expect(state.pickupLocation, isNull);
+    expect(find.text('Select location'), findsOneWidget);
+
+    // A saved address outside the service area is not used.
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Saved addresses'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.tap(find.text('Melaka shop'));
+    await tester.pumpAndSettle();
+    expect(checked, [(2.1951, 102.2470)]);
+    expect(state.pickupLocation, isNull);
+    expect(
+      find.text('"Melaka shop" cannot be used: $outsideServiceAreaMessage'),
+      findsOneWidget,
+    );
+
+    // The Kuala Lumpur address passes the road check and is used.
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Saved addresses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    expect(checked.last, (3.1579, 101.7123));
+    final LocationResult pickup = state.pickupLocation;
+    expect(pickup.address, 'Jalan Ampang, Kuala Lumpur');
+    expect(pickup.method, LocationSelectionMethod.savedAddress);
+    expect(pickup.roadAccess?.routable, isTrue);
+    expect(find.textContaining('cannot be used'), findsNothing);
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('Road access: 18 m from a drivable road'), findsOneWidget);
+    // Already saved, so it is not offered for saving again.
+    expect(find.text('Save this address'), findsNothing);
+    expect(find.text('Change location'), findsOneWidget);
+    // The two pickup actions share one row on a wide screen.
+    final change = tester.getRect(
+      find.widgetWithText(OutlinedButton, 'Change location'),
+    );
+    final saved = tester.getRect(
+      find.widgetWithText(OutlinedButton, 'Saved addresses'),
+    );
+    expect(saved.top, closeTo(change.top, 1));
+    expect(saved.left, greaterThan(change.right));
+    // On a very narrow screen they stack instead of overflowing.
+    tester.view.physicalSize = const Size(300, 2400);
+    await tester.pumpAndSettle();
+    final narrowChange = tester.getRect(
+      find.widgetWithText(OutlinedButton, 'Change location'),
+    );
+    final narrowSaved = tester.getRect(
+      find.widgetWithText(OutlinedButton, 'Saved addresses'),
+    );
+    expect(narrowSaved.top, greaterThan(narrowChange.bottom));
+    tester.view.physicalSize = const Size(900, 2400);
+    await tester.pumpAndSettle();
+    // The address card splits the stored address into lines.
+    final card = find.byKey(const Key('pickup-address-card'));
+    expect(
+      find.descendant(of: card, matching: find.text('Jalan Ampang')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('Kuala Lumpur')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('3.157900, 101.712300')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a newly chosen pickup location can be saved for later', (
+    tester,
+  ) async {
+    const category = 'ea085f22-e2d4-4fa0-93db-e516b12b8c28';
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 2400);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await _initOfflineSupabase(tester, (request) async {
+      final path = request.url.path;
+      if (path.endsWith('/get_active_donation_categories')) {
+        return _json([
+          {'category_id': category, 'category_name': 'Clothing'},
+        ], request: request);
+      }
+      throw StateError('Unexpected mock request: $path');
+    });
+    final store = SavedAddressStore(currentUserId: () => 'new-address-donor');
+    await tester.pumpWidget(
+      MaterialApp(home: CreateDonationPage(savedAddressStore: store)),
+    );
+    final dynamic state = tester.state(find.byType(CreateDonationPage));
+    await tester.runAsync(() async {
+      await (state.categories as Future<List<DonationCategory>>).timeout(
+        const Duration(seconds: 5),
+      );
+    });
+    await tester.pumpAndSettle();
+    // No saved addresses yet: only the map picker is offered.
+    expect(find.text('Saved addresses'), findsNothing);
+
+    // The confirmed output of the map picker.
+    state.pickupLocation = const LocationResult(
+      address: 'Persiaran Perdana, Putrajaya',
+      latitude: 2.9264,
+      longitude: 101.6964,
+      method: LocationSelectionMethod.mapPin,
+      roadAccess: RoadAccessResult(routable: true, snapDistanceM: 9),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Donation title'),
+      'Books',
+    );
+    await tester.pump();
+    await tester.tap(find.text('Save this address'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save this address'), findsWidgets);
+    final nameField = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    expect(
+      tester.widget<TextField>(nameField).controller?.text,
+      'Persiaran Perdana',
+    );
+    await tester.enterText(nameField, 'Office');
+    await tester.tap(find.widgetWithText(TextButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save this address'), findsNothing);
+    expect(find.text('Office'), findsOneWidget);
+    expect(
+      find.widgetWithText(OutlinedButton, 'Saved addresses'),
+      findsOneWidget,
+    );
+    final saved = await tester.runAsync(store.load);
+    expect([for (final a in saved!) a.label], ['Office']);
+    expect(saved.single.latitude, 2.9264);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -965,7 +1182,46 @@ void main() {
         ),
       );
       expect(button.onPressed, isNull);
-      expect(find.textContaining('No drivable road within 500 m'), findsOne);
+      // The sea west of Selangor is outside the service area, so the message
+      // names the supported area instead of the 500 m road rule.
+      expect(find.text(outsideServiceAreaMessage), findsOneWidget);
+      expect(
+        find.textContaining('No drivable road within 500 m'),
+        findsNothing,
+      );
+    });
+
+    testWidgets('an unroutable point inside the service area asks to move '
+        'the pin closer to a road', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LocationPickerPage(
+            title: 'Pickup location',
+            initialLocation: const LocationResult(
+              address: 'Kuala Lumpur',
+              latitude: 3.139,
+              longitude: 101.6869,
+              method: LocationSelectionMethod.mapPin,
+            ),
+            roadAccess: RoadAccessRequirement.required,
+            roadAccessCheck: (_, _) async => const RoadAccessResult(
+              routable: false,
+              reasonCode: 'NO_DRIVABLE_NODE_WITHIN_500M',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(noNearbyRoadMessage), findsOneWidget);
+      expect(find.text(outsideServiceAreaMessage), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Confirm Location'),
+            )
+            .onPressed,
+        isNull,
+      );
     });
 
     testWidgets('confirm is enabled when the point is routable', (

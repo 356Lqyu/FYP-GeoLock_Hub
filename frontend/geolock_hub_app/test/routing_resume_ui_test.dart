@@ -416,7 +416,8 @@ void main() {
         findsOneWidget,
       );
       final dismiss = find.text('Dismiss interrupted setup');
-      await tester.ensureVisible(dismiss);
+      await tester.scrollUntilVisible(dismiss.hitTestable(), 200);
+      await tester.pumpAndSettle();
       await tester.tap(dismiss);
       await tester.pumpAndSettle();
       expect((await repo.routeOperation())['request_id'], 'stable');
@@ -600,7 +601,9 @@ void main() {
           MaterialApp(home: NgoRoutesPage(repository: make())),
         );
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(Chip, 'Authorised'), findsOneWidget);
+        final badge = find.widgetWithText(Chip, 'Authorised');
+        await tester.scrollUntilVisible(badge.hitTestable(), 250);
+        expect(badge, findsOneWidget);
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
       }

@@ -1,6 +1,11 @@
 import 'road_routing.dart';
 
-enum LocationSelectionMethod { currentLocation, addressSearch, mapPin }
+enum LocationSelectionMethod {
+  currentLocation,
+  addressSearch,
+  mapPin,
+  savedAddress,
+}
 
 class LocationResult {
   final String address;

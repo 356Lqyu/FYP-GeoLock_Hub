@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../ui/myt_timestamp.dart';
 import 'hub_service.dart';
 
 // Colours, text and labels
@@ -28,28 +29,7 @@ String hubKg(num value) {
   return '$trimmed kg';
 }
 
-String _two(int n) => n.toString().padLeft(2, '0');
-
-/// "14:05" in the phone's local time.
-String hubClock(DateTime? time) =>
-    time == null ? '—' : '${_two(time.hour)}:${_two(time.minute)}';
-
-const _months = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-];
-
-/// "Today 14:05", "Yesterday 09:10" or "3 Oct 14:05".
-String hubDateTime(DateTime? time) {
-  if (time == null) return '—';
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(time.year, time.month, time.day);
-  final diff = today.difference(day).inDays;
-  if (diff == 0) return 'Today ${hubClock(time)}';
-  if (diff == 1) return 'Yesterday ${hubClock(time)}';
-  return '${time.day} ${_months[time.month - 1]} ${hubClock(time)}';
-}
+String hubDateTime(DateTime? time) => mytTimestamp(time) ?? '—';
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
 String hubAgo(DateTime? time) {
@@ -100,7 +80,8 @@ const _reasonText = {
 };
 
 /// Why a hub cannot be chosen (reason codes from get_hub_options).
-String hubReasonText(String code) => _reasonText[code] ?? code.replaceAll('_', ' ');
+String hubReasonText(String code) =>
+    _reasonText[code] ?? code.replaceAll('_', ' ');
 
 const _errorText = {
   'ACCEPTED_CATEGORIES_REQUIRED': 'Choose at least one category.',
@@ -110,7 +91,8 @@ const _errorText = {
   'HUB_ADMIN_ONLY': 'Only hub administrators can open this page.',
   'HUB_CLOSED_ON_DROPOFF_DAY':
       'This hub is closed on that day, or open for less than 30 more minutes. Choose another day.',
-  'DROPOFF_DATE_OUT_OF_RANGE': 'Choose a drop-off day from today up to 6 days ahead.',
+  'DROPOFF_DATE_OUT_OF_RANGE':
+      'Choose a drop-off day from today up to 6 days ahead.',
   'HUB_HOURS_NOT_SET': 'This hub has not set its opening hours yet.',
   'HUB_CAPACITY_EXCEEDED': 'This hub no longer has enough free space.',
   'CATEGORY_NOT_ACCEPTED': 'This hub does not accept your donation category.',
@@ -123,23 +105,31 @@ const _errorText = {
   'CANCELLATION_NOT_PERMITTED':
       'This donation can no longer be cancelled because the hub has received it or an NGO has claimed it.',
   'ALREADY_CANCELLED': 'This donation was already cancelled.',
-  'HUB_RESERVATION_CHANGED': 'The booking changed while you were cancelling. Refresh and try again.',
-  'DONATION_HAS_ACTIVE_CLAIM': 'An NGO has already claimed this donation, so it cannot be cancelled.',
-  'DONATION_HAS_PHYSICAL_CUSTODY': 'The hub has already received this donation.',
+  'HUB_RESERVATION_CHANGED':
+      'The booking changed while you were cancelling. Refresh and try again.',
+  'DONATION_HAS_ACTIVE_CLAIM':
+      'An NGO has already claimed this donation, so it cannot be cancelled.',
+  'DONATION_HAS_PHYSICAL_CUSTODY':
+      'The hub has already received this donation.',
   'RESERVATION_NOT_ACTIVE':
       'This booking has ended or was cancelled. The donor must book again.',
   'RECEIVED_WEIGHT_EXCEEDS_RESERVATION':
       'The weight must be more than 0 and not more than the booked weight.',
   'INVALID_DONATION_STATE': 'This donation is no longer waiting for drop-off.',
-  'INVALID_BATCH_COUNT': 'The batch does not have an allowed number of donations.',
+  'INVALID_BATCH_COUNT':
+      'The batch does not have an allowed number of donations.',
   'BATCH_WEIGHT_EXCEEDED': 'The batch is over the weight limit.',
-  'BATCH_CATEGORY_INCOMPATIBLE': 'All donations in a batch must be one category.',
-  'DONATION_NOT_STORED_AT_HUB': 'A selected donation is no longer stored at this hub.',
+  'BATCH_CATEGORY_INCOMPATIBLE':
+      'All donations in a batch must be one category.',
+  'DONATION_NOT_STORED_AT_HUB':
+      'A selected donation is no longer stored at this hub.',
   'DONATION_ALREADY_BATCHED': 'A selected donation is already in a batch.',
   'DONATION_NOT_AT_THIS_HUB': 'This donation was not booked at this hub.',
   'RECONCILIATION_NOT_OPEN': 'This handover case is already closed.',
-  'RECONCILIATION_PARTICIPANT_ONLY': 'Only the hub and the NGO can answer this case.',
-  'HUB_NOT_VERIFIED': 'This hub is not active yet: its admin has not finished registration.',
+  'RECONCILIATION_PARTICIPANT_ONLY':
+      'Only the hub and the NGO can answer this case.',
+  'HUB_NOT_VERIFIED':
+      'This hub is not active yet: its admin has not finished registration.',
   'HUB_ADMIN_ALREADY_HAS_HUB':
       'This account already has a hub. Each account can run one hub.',
   'CONTACT_PHONE_IN_USE':
@@ -147,7 +137,8 @@ const _errorText = {
   'HUB_TOO_CLOSE_TO_EXISTING_HUB':
       'Another hub is already registered within 200 m of this location.',
   'INVALID_CONTACT_PHONE': 'Enter a phone number with 9–15 digits.',
-  'HUB_NAME_AND_ADDRESS_REQUIRED': 'Enter the hub name and choose its location.',
+  'HUB_NAME_AND_ADDRESS_REQUIRED':
+      'Enter the hub name and choose its location.',
   'CAPACITY_MUST_BE_50_TO_250_KG': 'Capacity must be from 50 to 250 kg.',
   'HUB_LOCATION_NOT_ROUTABLE':
       'We could not find a road near this pin. Move the pin to the hub entrance by the road.',
@@ -341,7 +332,11 @@ class HubStatusChip extends StatelessWidget {
         ],
         Text(
           label,
-          style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700),
+          style: TextStyle(
+            color: color,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
         ),
       ],
     ),
@@ -458,7 +453,11 @@ class HubCapacityBar extends StatelessWidget {
   final double usedKg;
   final double capacityKg;
 
-  const HubCapacityBar({super.key, required this.usedKg, required this.capacityKg});
+  const HubCapacityBar({
+    super.key,
+    required this.usedKg,
+    required this.capacityKg,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -523,7 +522,10 @@ class HubInfoRow extends StatelessWidget {
           child: Text(label, style: const TextStyle(color: HubColors.muted)),
         ),
         Expanded(
-          child: Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+          child: Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
         ),
       ],
     ),

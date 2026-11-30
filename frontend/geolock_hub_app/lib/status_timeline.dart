@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'ui/geolock_role_style.dart';
+import 'ui/myt_timestamp.dart';
+
 enum StatusTimelineTone { completed, current, pending, attention }
 
 class StatusTimelineEvent {
@@ -26,6 +29,7 @@ class GeoStatusTimeline extends StatelessWidget {
   final bool loading;
   final String? errorMessage;
   final String emptyMessage;
+  final bool eventCards;
 
   const GeoStatusTimeline({
     super.key,
@@ -36,11 +40,40 @@ class GeoStatusTimeline extends StatelessWidget {
     this.loading = false,
     this.errorMessage,
     this.emptyMessage = 'No recorded history is available.',
+    this.eventCards = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    if (eventCards) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GeoSectionTitle(title),
+          if (loading)
+            const LinearProgressIndicator()
+          else if (errorMessage != null || events.isEmpty)
+            Text(
+              errorMessage ?? emptyMessage,
+              style: theme.textTheme.bodyMedium,
+            )
+          else
+            for (final event in events)
+              Card(
+                margin: const EdgeInsets.only(top: 8),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: _TimelineRow(
+                    event: event,
+                    isLast: true,
+                    standalone: true,
+                  ),
+                ),
+              ),
+        ],
+      );
+    }
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -101,8 +134,13 @@ bool shouldShowHubReservationSection(String? collectionPath) =>
 class _TimelineRow extends StatelessWidget {
   final StatusTimelineEvent event;
   final bool isLast;
+  final bool standalone;
 
-  const _TimelineRow({required this.event, required this.isLast});
+  const _TimelineRow({
+    required this.event,
+    required this.isLast,
+    this.standalone = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -139,7 +177,7 @@ class _TimelineRow extends StatelessWidget {
           ),
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.only(left: 6, bottom: 14),
+              padding: EdgeInsets.only(left: 6, bottom: standalone ? 0 : 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -155,8 +193,9 @@ class _TimelineRow extends StatelessWidget {
                     ),
                   ),
                   if (event.detail != null) Text(event.detail!),
-                  if (event.occurredAt != null)
-                    Text(_formatTimestamp(context, event.occurredAt!)),
+                  if (mytTimestamp(event.occurredAt)
+                      case final String timestamp)
+                    Text(timestamp),
                   if (event.tone == StatusTimelineTone.pending)
                     const Text(
                       'Pending',
@@ -172,28 +211,8 @@ class _TimelineRow extends StatelessWidget {
   }
 }
 
-String _formatTimestamp(BuildContext context, DateTime timestamp) {
-  final local = timestamp.toLocal();
-  final date = MaterialLocalizations.of(context).formatMediumDate(local);
-  final time = MaterialLocalizations.of(
-    context,
-  ).formatTimeOfDay(TimeOfDay.fromDateTime(local));
-  return '$date · $time';
-}
-
-String? statusTimestampText(BuildContext context, Object? value) {
-  if (value == null) return null;
-  final parsed = value is DateTime
-      ? value
-      : DateTime.tryParse(value.toString());
-  if (parsed == null) return null;
-  final local = parsed.toLocal();
-  final date = MaterialLocalizations.of(context).formatMediumDate(local);
-  final time = MaterialLocalizations.of(
-    context,
-  ).formatTimeOfDay(TimeOfDay.fromDateTime(local));
-  return '$date · $time';
-}
+String? statusTimestampText(BuildContext context, Object? value) =>
+    mytTimestamp(value);
 
 String friendlyWorkflowStatus(Object? value) {
   final status = value?.toString();
@@ -291,7 +310,7 @@ List<StatusTimelineEvent> recordedAuditEvents(
     if (outcome == 'REJECTED') {
       detailParts.add('Not accepted');
     }
-    final timestamp = rawTime == null ? null : DateTime.tryParse(rawTime);
+    final timestamp = parseDisplayInstant(rawTime);
     events.add(
       StatusTimelineEvent(
         title: label,
