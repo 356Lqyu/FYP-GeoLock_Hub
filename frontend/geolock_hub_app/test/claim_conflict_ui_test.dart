@@ -28,17 +28,18 @@ class Harness {
   bool holdRefresh = false;
   List<Map<String, dynamic>> constituents = const [];
   int successes = 0;
+  Map<String, dynamic> listingData = listing;
 
   Widget page({String actor = 'ngo-a', String? savedRequestId}) =>
       NgoListingDetailsPage(
-        listing: listing,
+        listing: listingData,
         identity: () => actor,
         routingLoader: () async => true,
         listingsLoader: () async {
           reads++;
           if (holdRefresh && reads > 1) return refresh.future;
           if (failRead) throw StateError('private diagnostic');
-          return available ? [listing] : [];
+          return available ? [listingData] : [];
         },
         detailsLoader: () async => {
           'images': <Map<String, dynamic>>[],
@@ -105,6 +106,107 @@ void main() {
     await t.pumpAndSettle();
     expect(h.requests, isEmpty);
     expect((await SharedPreferences.getInstance()).getString(key), isNull);
+  });
+
+  group('no permitted pickup within the claim lease', () {
+    const windowRefusal = <String, dynamic>{
+      'outcome': 'INELIGIBLE',
+      'reason_code': 'PICKUP_WINDOW_UNAVAILABLE',
+      'claim_id': null,
+      'replayed': false,
+    };
+
+    testWidgets('household listing: explains pickup hours and stays claimable', (
+      t,
+    ) async {
+      final pending = Completer<Object?>();
+      final h = Harness()..send = (() => pending.future);
+      await mount(t, h);
+      final handler = t.widget<FilledButton>(claim).onPressed!;
+      handler();
+      handler();
+      await t.pump();
+      // Rapid repeated taps send one request.
+      expect(h.requests, hasLength(1));
+      expect(find.text('Confirming claim…'), findsOneWidget);
+      pending.complete(windowRefusal);
+      await t.pumpAndSettle();
+
+      expect(find.byKey(const Key('pickup-window-unavailable')), findsOneWidget);
+      expect(find.text('Pickup not available yet'), findsOneWidget);
+      expect(
+        find.text(
+          'Household pickups are allowed from 9:00 AM to 6:00 PM. This '
+          'donation cannot be collected within the current claim period. '
+          'Please try claiming it closer to pickup hours.',
+        ),
+        findsOneWidget,
+      );
+      await t.tap(find.text('OK'));
+      await t.pumpAndSettle();
+
+      // Not a conflict: the listing stays open and the button stays usable.
+      expect(h.successes, 0);
+      expect(find.textContaining('availability changed'), findsNothing);
+      expect(find.textContaining('Claim confirmed'), findsNothing);
+      expect(claim, findsOneWidget);
+      expect(enabled(t), isTrue);
+      // The refusal is terminal, so the saved retry ID is cleared and the next
+      // tap is a new request that the database checks again.
+      expect((await SharedPreferences.getInstance()).getString(key), isNull);
+      h.send = () async => success;
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(h.requests, hasLength(2));
+      expect(h.requests[1], isNot(h.requests[0]));
+      expect(h.successes, 1);
+    });
+
+    testWidgets('hub batch listing: explains the hub operating hours', (
+      t,
+    ) async {
+      final h = Harness()
+        ..listingData = {...listing, 'source_type': 'HUB_BATCH'}
+        ..send = (() async => windowRefusal);
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(find.text('Pickup not available yet'), findsOneWidget);
+      expect(
+        find.text(
+          'This community hub is not available for pickup within the current '
+          'claim period. Please try claiming closer to its operating hours.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Household pickups'), findsNothing);
+      await t.tap(find.text('OK'));
+      await t.pumpAndSettle();
+      expect(enabled(t), isTrue);
+    });
+
+    testWidgets('a claim conflict is still reported as a conflict', (t) async {
+      final h = Harness();
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(find.text('Pickup not available yet'), findsNothing);
+    });
+
+    testWidgets('an unconfirmed outcome is not shown as a pickup-time refusal', (
+      t,
+    ) async {
+      final h = Harness()
+        ..send = (() async => {
+          'outcome': 'INELIGIBLE',
+          'reason_code': null,
+        });
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(find.text('Pickup not available yet'), findsNothing);
+      expect(find.textContaining('outcome is unconfirmed'), findsOneWidget);
+    });
   });
 
   testWidgets('routing rejection displays its typed reason', (t) async {

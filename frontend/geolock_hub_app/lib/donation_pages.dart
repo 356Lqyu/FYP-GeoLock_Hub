@@ -464,6 +464,11 @@ class MyClaimsPage extends StatefulWidget {
 
   /// Repository for the default reconciliation page (live when null).
   final ClaimCoordinationRepository? coordinationRepository;
+
+  /// Donation / hub-batch IDs of the NGO's own claims, for the short reference
+  /// shown on each card (display only). Defaults to `get_my_claim_references`
+  /// when the claims are read live; a failure only hides the references.
+  final Future<Object?> Function()? referencesLoader;
   const MyClaimsPage({
     super.key,
     this.refreshSignal = 0,
@@ -473,6 +478,7 @@ class MyClaimsPage extends StatefulWidget {
     this.routesBuilder,
     this.reconciliationBuilder,
     this.coordinationRepository,
+    this.referencesLoader,
   });
   @override
   State<MyClaimsPage> createState() => _MyClaimsPageState();
@@ -1315,13 +1321,16 @@ class _MyClaimsPageState extends State<MyClaimsPage>
     WidgetsBinding.instance.addObserver(this);
     _reader = ClaimCardsController(
       load: () async {
+        final Object? cards;
         try {
-          return await (widget.claimsLoader?.call() ??
-              _db.rpc('get_my_claim_cards_v2'));
+          cards =
+              await (widget.claimsLoader?.call() ??
+                  _db.rpc('get_my_claim_cards_v2'));
         } catch (error) {
           logNgoReadFailure('My Claims', error);
           rethrow;
         }
+        return _withClaimReferences(cards);
       },
       identity: () =>
           widget.claimsLoader != null ? 'injected' : _db.auth.currentUser?.id,
@@ -1337,6 +1346,28 @@ class _MyClaimsPageState extends State<MyClaimsPage>
 
   void _changed() {
     if (mounted) setState(() {});
+  }
+
+  /// Display only: the claim cards stay authoritative and unchanged when the
+  /// reference read is unavailable (for example before it is deployed).
+  Future<Object?> _withClaimReferences(Object? cards) async {
+    if (cards is! List || cards.any((row) => row is! Map)) return cards;
+    final loader =
+        widget.referencesLoader ??
+        (widget.claimsLoader == null
+            ? () => _db.rpc('get_my_claim_references')
+            : null);
+    if (loader == null) return cards;
+    try {
+      return mergeClaimReferences([
+        for (final row in cards) Map<String, dynamic>.from(row as Map),
+      ], await loader());
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('Claim references unavailable: ${error.runtimeType}');
+      }
+      return cards;
+    }
   }
 
   @override
@@ -1714,12 +1745,23 @@ class _MyClaimsPageState extends State<MyClaimsPage>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: Text(
-                      card.title ??
-                          (card.sourceType == 'HUB_BATCH'
-                              ? 'Hub batch'
-                              : 'Claim'),
-                      style: geoTitleStyle(context),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          card.title ??
+                              (card.sourceType == 'HUB_BATCH'
+                                  ? 'Hub batch'
+                                  : 'Claim'),
+                          style: geoTitleStyle(context),
+                        ),
+                        if (listingReference(card.raw) case final String ref)
+                          Text(
+                            ref,
+                            key: ValueKey('claim-reference-${card.claimId}'),
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -2200,9 +2242,16 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       return;
     }
 
+    // No permitted pickup fits within the claim lease yet: the listing itself is
+    // still available, so it stays on screen and the NGO can claim again later.
+    final pickupWindowUnavailable =
+        !confirmedSuccess &&
+        outcome == 'INELIGIBLE' &&
+        reason == pickupWindowUnavailableReason;
+
     // The database returned a complete terminal result. Removing the stored
     // key is best-effort; if it fails, replaying it remains idempotent.
-    if (mounted) {
+    if (mounted && !pickupWindowUnavailable) {
       setState(() {
         _availabilityVerified = false;
         if (!confirmedSuccess) _conflict = true;
@@ -2215,6 +2264,32 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       }
     } catch (_) {}
     if (!mounted) return;
+    if (pickupWindowUnavailable) {
+      final message = pickupWindowUnavailableMessage(
+        _currentListing['source_type']?.toString(),
+      );
+      setState(() {
+        _claimBusy = false;
+        _rejectionMessage = message;
+        _savedAttemptFinished = savedRequest != null;
+      });
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const Key('pickup-window-unavailable'),
+          icon: const Icon(Icons.schedule_outlined),
+          title: const Text(pickupWindowUnavailableTitle),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     if (!confirmedSuccess) {
       _rejectionMessage = claimRejectionMessage(reason);
       if (kDebugMode) {
@@ -2636,12 +2711,18 @@ class ClaimPickupDetailPage extends StatefulWidget {
   /// Reconciliation reads/submissions for the linked reconciliation page.
   /// Defaults to the live participant-scoped repository; injected by tests.
   final ClaimCoordinationRepository? coordinationRepository;
+
+  /// Donation / hub-batch IDs of the NGO's own claims (display only). Defaults
+  /// to `get_my_claim_references` when the page reads live; a failure only hides
+  /// the reference.
+  final Future<Object?> Function()? referencesLoader;
   const ClaimPickupDetailPage({
     super.key,
     required this.claimId,
     this.reader,
     this.photoUrlResolver,
     this.coordinationRepository,
+    this.referencesLoader,
   });
 
   @override
@@ -2711,7 +2792,22 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
     if (claimCard == null) {
       throw StateError('Claim details could not be verified for this account.');
     }
-    final presentation = ClaimCard.fromJson(claimCard);
+    final referencesLoader =
+        widget.referencesLoader ??
+        (widget.reader == null
+            ? () => _db.rpc('get_my_claim_references')
+            : null);
+    Map<String, dynamic> verifiedCard = claimCard;
+    if (referencesLoader != null) {
+      try {
+        verifiedCard = mergeClaimReferences([
+          verifiedCard,
+        ], await referencesLoader()).single;
+      } catch (_) {
+        // Display only: the claim card stays authoritative without it.
+      }
+    }
+    final presentation = ClaimCard.fromJson(verifiedCard);
     // Basic claim history is available from the owned card and audit stream.
     // Do not fetch operational detail or historical constituents for this view.
     final cardOnly =
@@ -2796,7 +2892,7 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
         result['items'] = <Map<String, dynamic>>[];
       }
     }
-    result['claim_card'] = claimCard;
+    result['claim_card'] = verifiedCard;
     result['presentation'] = presentation;
     result['card_only'] = cardOnly;
     result['constituents'] ??= <Map<String, dynamic>>[];
@@ -2924,10 +3020,20 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
           for (final id in (data['donation_ids'] as List? ?? const []))
             if (id != null) '$id',
         };
-        // One donation: show its reference; batch donations show theirs below.
-        final claimDonationReference = claimDonationIds.length == 1
-            ? donationReference(claimDonationIds.single)
-            : null;
+        final card = data['claim_card'] as Map<String, dynamic>;
+        final isHubClaim =
+            (card['source_type'] ?? data['source_type']) == 'HUB_BATCH';
+        // A hub claim shows its batch (its donations are listed below with
+        // their own references); a household claim shows its donation.
+        final claimReference = isHubClaim
+            ? hubBatchReference(card['batch_id'])
+            : donationReference(card['donation_id']) ??
+                  (claimDonationIds.length == 1
+                      ? donationReference(claimDonationIds.single)
+                      : null);
+        final claimReferenceLabel = isHubClaim
+            ? 'Hub batch reference'
+            : 'Donation reference';
         final claimGalleryPaths = DonationItemPhotoRules.legacyGalleryPaths({
           for (final donation in constituents) ...[
             if (donation['batch_cover_path'] is String)
@@ -2940,7 +3046,6 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
               image['storage_path'] as String,
         }, claimItems);
         final presentation = data['presentation'] as ClaimCard;
-        final card = data['claim_card'] as Map<String, dynamic>;
         final auditRows = (data['audit_events'] as List? ?? const [])
             .cast<Map<String, dynamic>>();
         final claimEvents = recordedAuditEvents(
@@ -2992,7 +3097,20 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
               builder: (context, constraints) => Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: Text(title, style: geoTitleStyle(context))),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: geoTitleStyle(context)),
+                        if (claimReference != null)
+                          Text(
+                            claimReference,
+                            key: const Key('claim-detail-reference'),
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(width: 8),
                   ConstrainedBox(
                     constraints: BoxConstraints(
@@ -3075,8 +3193,8 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
                 ),
               ),
             _section(context, 'Claim summary', [
-              if (claimDonationReference != null)
-                _claimDetailRow('Donation reference', claimDonationReference),
+              if (claimReference != null)
+                _claimDetailRow(claimReferenceLabel, claimReference),
               _claimDetailRow('Claim ID', widget.claimId),
               _claimDetailRow(
                 'Created',

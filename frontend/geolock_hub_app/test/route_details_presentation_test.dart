@@ -148,14 +148,27 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final data = fixture();
+      final claims = activeClaimCards(data);
       final originalDeparture = data['departure_at'];
       final calls = <String>[];
       Set<Marker> markers = {};
       final repo = NgoRoutingRepository(
         identity: () => 'synthetic-ngo',
-        rpc: (name, _) async {
+        rpc: (name, params) async {
           calls.add(name);
-          if (name == 'get_my_claim_cards_v2') return activeClaimCards(data);
+          if (name == 'get_my_claim_cards_v2') return claims;
+          if (name == 'get_claimed_listing_detail') {
+            final index = claims.indexWhere(
+              (card) => card['claim_id'] == params['p_claim'],
+            );
+            expect(index, greaterThanOrEqualTo(0));
+            return {
+              'claim_id': params['p_claim'],
+              'listing_id': claims[index]['listing_id'],
+              'source_type': 'DIRECT_DONATION',
+              'donation_ids': ['a172c34$index-1623-469e-8b62-11487c2db902'],
+            };
+          }
           expect(name, 'get_my_authorized_route');
           return data;
         },
@@ -248,7 +261,12 @@ void main() {
       expect(find.byType(SelectableText), findsNothing);
       expect(data['departure_at'], originalDeparture);
       expect((data['stops'] as List).first['pickup_address'], originalAddress);
-      expect(calls, ['get_my_authorized_route', 'get_my_claim_cards_v2']);
+      expect(find.text('DN-A172C340'), findsOneWidget);
+      expect(calls, [
+        'get_my_authorized_route',
+        'get_my_claim_cards_v2',
+        ...List.filled(3, 'get_claimed_listing_detail'),
+      ]);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -301,6 +319,72 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets(
+    'a started stop flagged SOURCE_STALE keeps Complete pickup and offers no removal',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      // The NEW KLSEL read for a just-started route before the projection fix:
+      // the dispatched stop is SOURCE_STALE while the backend still allows
+      // completion (can_complete true, can_detach false).
+      final data = fixture(start: false, complete: true);
+      data['route_status'] = 'IN_PROGRESS';
+      data['actual_started_at'] = '2026-10-28T17:00:01Z';
+      data['dispatch_block_reason'] = 'PREVIOUS_PICKUP_UNRESOLVED';
+      data['next_executable_task_id'] = 'task-1';
+      final stops = data['stops'] as List<Map<String, dynamic>>;
+      stops[0].addAll({
+        'source_type': 'HUB_BATCH',
+        'actual_started_at': '2026-10-28T17:00:01Z',
+        'projected_completion': '2026-10-28T17:20:00Z',
+        'lease_deadline': '2026-10-28T21:00:00Z',
+        'projected_feasible': false,
+        'projection_reason': 'SOURCE_STALE',
+        'can_detach': false,
+      });
+      for (final stop in stops.skip(1)) {
+        stop['task_status'] = 'PLANNED';
+      }
+      final repo = NgoRoutingRepository(
+        identity: () => 'synthetic-ngo',
+        rpc: (name, _) async {
+          if (name == 'get_my_claim_cards_v2') return activeClaimCards(data);
+          expect(name, 'get_my_authorized_route');
+          return data;
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: NgoRouteDetailPage(
+            routeId: 'synthetic-route',
+            repository: repo,
+            mapBuilder: (_) => const SizedBox(height: 40),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final warning = find.byKey(const Key('stop-infeasible-task-0'));
+      expect(warning, findsOneWidget);
+      final text = tester.widget<Text>(warning).data!;
+      expect(text, contains('changed after planning'));
+      expect(text, contains('complete the pickup'));
+      expect(text, isNot(contains('Remove it from the route')));
+      final complete = find.widgetWithText(FilledButton, 'Complete pickup');
+      expect(find.widgetWithText(Chip, 'Current pickup'), findsOneWidget);
+      expect(find.widgetWithText(Chip, 'Upcoming pickup'), findsNWidgets(2));
+      expect(find.text('Next pickup — blocked'), findsNothing);
+      expect(complete, findsNWidgets(3));
+      expect(tester.widget<FilledButton>(complete.first).onPressed, isNotNull);
+      for (final button in tester.widgetList<FilledButton>(complete).skip(1)) {
+        expect(button.onPressed, isNull);
+      }
+      expect(find.textContaining('Remove it from the route'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('route and stop details fit at 320 px with 120% text', (
     tester,

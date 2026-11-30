@@ -7,6 +7,7 @@ import '../claim_card.dart';
 import 'ngo_fleet_page.dart';
 import 'ngo_routing_repository.dart';
 import 'other_claimed_pickups.dart';
+import 'pickup_identity.dart';
 import 'routing_page_support.dart';
 import 'proposed_route_view.dart';
 import 'routing_feedback.dart';
@@ -41,9 +42,11 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   Map<String, dynamic> _pendingPlanning = {};
   List<Map<String, dynamic>> _claims = [];
   bool _claimsVerified = false;
+  Future<Map<String, Map<String, dynamic>>>? _pickupDescriptions;
   String? _plannerConnection;
   bool _plannerConnectionFailed = false;
   bool _checkingPlanner = false;
+  int _plannerCheckVersion = 0;
   bool _generating = false;
   final _planningFeedbackKey = GlobalKey();
   bool _initialHealthChecked = false;
@@ -62,6 +65,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   late final _startExecutor = RouteExecutionController(repository);
 
   Future<void> _showSupport() async {
+    final owner = repository.identity;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -71,6 +75,14 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           planning: _pendingPlanning,
           initialHealth: _plannerConnection,
           initialHealthFailed: _plannerConnectionFailed,
+          onConnectionChecked: (message, failed) {
+            if (!mounted || repository.identity != owner) return;
+            setState(() {
+              _plannerCheckVersion++;
+              _plannerConnection = message;
+              _plannerConnectionFailed = failed;
+            });
+          },
         ),
       ),
     );
@@ -130,10 +142,11 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
 
   Future<void> _checkPlannerConnection() async {
     if (_checkingPlanner) return;
+    final version = _plannerCheckVersion;
     setState(() => _checkingPlanner = true);
     try {
       await repository.checkPlannerConnection();
-      if (mounted) {
+      if (mounted && version == _plannerCheckVersion) {
         setState(() {
           _plannerConnectionFailed = false;
           _plannerConnection =
@@ -141,7 +154,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == _plannerCheckVersion) {
         setState(() {
           _plannerConnectionFailed = true;
           _plannerConnection = routingError(e);
@@ -162,6 +175,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     _fleet = null;
     _claims = [];
     _claimsVerified = false;
+    _pickupDescriptions = null;
     _pendingPlanning = {};
     _routeOperation = {};
     _plannerConnection = null;
@@ -367,6 +381,9 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     _routeDetails = data['route_details'] as Map<String, Map<String, dynamic>>;
     _claims = routingRows(data['claims']);
     _claimsVerified = data['claims_verified'] == true;
+    _pickupDescriptions = _claimsVerified
+        ? repository.pickupDescriptions(_displayClaims, _claims)
+        : null;
     _pendingPlanning = routingObject(data['pending'] ?? {});
     _routeOperation = routingObject(data['operation'] ?? {});
     final ids = routingRows(
@@ -641,11 +658,20 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
               tilePadding: EdgeInsets.zero,
               title: const Text('View Route Details'),
               children: [
-                ProposedRouteView(
-                  candidate: candidate,
-                  fleet: fleet,
-                  tasks: _displayClaims,
-                  mapBuilder: widget.mapBuilder,
+                FutureBuilder(
+                  future: _pickupDescriptions,
+                  builder: (context, snapshot) => ProposedRouteView(
+                    candidate: candidate,
+                    fleet: fleet,
+                    tasks: _displayClaims,
+                    descriptions:
+                        fresh &&
+                            snapshot.connectionState == ConnectionState.done
+                        ? snapshot.data ?? const {}
+                        : const {},
+                    photoResolver: fresh ? repository.pickupPhotoUrl : null,
+                    mapBuilder: widget.mapBuilder,
+                  ),
                 ),
               ],
             ),
@@ -683,67 +709,135 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           _routeOperation.isNotEmpty ||
           _pendingPlanning['status'] == 'pending');
 
-  Widget _planningNotices() {
-    final saved = _routeOperation.isNotEmpty;
-    final pending = _pendingPlanning['status'] == 'pending';
-    final failure = _hasPlanningActionError ? error : null;
-    final setupFailed = _overview == null || _fleet == null;
-    final canRefresh = !busy && !loading && !_generating && !_starting;
-    final message = switch ((failure, setupFailed)) {
-      (final String detail, _) => _pickupRouteErrorMessage(detail),
-      (_, true) => 'Unable to load pickup routes.',
-      _ when !fresh => 'Route status needs refreshing.',
-      _ when _plannerConnectionFailed || !repository.planningConfigured =>
-        'Route planner unavailable. Try again later.',
-      _ when pending && !saved =>
-        'A route request is pending. Check Route Support.',
-      _ => null,
+  bool get _canUseStatusActions =>
+      !busy && !loading && !_generating && !_starting;
+
+  Widget _routeStatusBanner(BuildContext context) {
+    if (loading || (busy && !_generating && !_starting)) {
+      return const Padding(
+        key: Key('route-setup-loading'),
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: LinearProgressIndicator(semanticsLabel: 'Checking route setup'),
+      );
+    }
+    final (title, message, icon, tone, showRefresh) = switch ((
+      _overview == null ||
+          _fleet == null ||
+          (!fresh && error != null && !_hasPlanningActionError),
+      _plannerConnectionFailed || !repository.planningConfigured,
+    )) {
+      (true, _) => (
+        'Unable to load pickup routes.',
+        'Check your connection and refresh routes.',
+        Icons.cloud_off_outlined,
+        GeoTone.warning,
+        true,
+      ),
+      (_, true) => (
+        'Route planner unavailable',
+        'The planner is temporarily unavailable. Please try again later.',
+        Icons.cloud_off_outlined,
+        GeoTone.warning,
+        false,
+      ),
+      _ when !fresh => (
+        'Route status needs refresh',
+        'Check the latest route status before taking action.',
+        Icons.refresh,
+        GeoTone.info,
+        true,
+      ),
+      _ => (null, '', Icons.info_outline, GeoTone.info, false),
     };
-    final blocker = _generationBlocker;
-    return Column(
-      key: _planningFeedbackKey,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (loading || (busy && !_generating && !_starting))
-          const Padding(
-            key: Key('route-setup-loading'),
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: LinearProgressIndicator(
-              semanticsLabel: 'Checking route setup',
-            ),
-          )
-        else if (message != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
+    if (title == null) return const SizedBox.shrink();
+    return GeoNoticeCard(
+      key: const Key('route-status-banner'),
+      tone: tone,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: tone),
+          const SizedBox(width: 8),
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(message, key: const Key('routing-error')),
+                Semantics(
+                  liveRegion: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: geoTitleStyle(context)),
+                      const SizedBox(height: 2),
+                      Text(
+                        message,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
                 Wrap(
-                  spacing: 8,
                   children: [
-                    if (setupFailed || !fresh || failure != null)
+                    if (showRefresh)
                       TextButton(
                         key: const Key('routes-refresh-notice'),
-                        onPressed: canRefresh ? reload : null,
+                        onPressed: _canUseStatusActions ? reload : null,
                         child: const Text('Refresh routes'),
                       ),
-                    if (failure != null ||
-                        pending ||
-                        _plannerConnectionFailed ||
-                        !repository.planningConfigured)
-                      TextButton(
-                        key: const Key('planning-route-support'),
-                        onPressed: canRefresh ? _showSupport : null,
-                        child: const Text('Route Support'),
-                      ),
+                    TextButton(
+                      key: const Key('route-status-support'),
+                      onPressed: _canUseStatusActions ? _showSupport : null,
+                      child: const Text('Route support'),
+                    ),
                   ],
                 ),
               ],
             ),
           ),
-        if (message == null &&
-            !_generating &&
+        ],
+      ),
+    );
+  }
+
+  Widget _planningNotices() {
+    final failure = _hasPlanningActionError ? error : null;
+    final saved = _routeOperation.isNotEmpty;
+    final pending = _pendingPlanning['status'] == 'pending';
+    final blocker = _generationBlocker;
+    return Column(
+      key: _planningFeedbackKey,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (failure != null && !loading) ...[
+          Text(
+            _pickupRouteErrorMessage(failure),
+            key: const Key('routing-error'),
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: _canUseStatusActions ? reload : null,
+                child: const Text('Refresh routes'),
+              ),
+              TextButton(
+                key: const Key('planning-route-support'),
+                onPressed: _canUseStatusActions ? _showSupport : null,
+                child: const Text('Route Support'),
+              ),
+            ],
+          ),
+        ] else if (pending && !saved && !loading) ...[
+          const Text('A route request is pending. Check Route Support.'),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const Key('planning-route-support'),
+              onPressed: _canUseStatusActions ? _showSupport : null,
+              child: const Text('Route Support'),
+            ),
+          ),
+        ] else if (!_generating &&
             !saved &&
             !pending &&
             actionsEnabled &&
@@ -803,7 +897,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (!_hasPlanningActionError) _planningNotices(),
+          _routeStatusBanner(context),
           const GeoSectionTitle('Vehicles'),
           if (_fleet?['fleet_outcome'] == 'NO_FEASIBLE_PLAN')
             Text(
@@ -843,12 +937,13 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
               ),
             ),
           for (final t in _displayClaims)
-            ListTile(
-              leading: const Icon(Icons.inventory_2_outlined),
-              title: Text('${t['title'] ?? 'Claimed pickup'}'),
-              subtitle: Text(
-                '${t['load_kg'] ?? t['listing_weight_kg'] ?? '—'} kg · ${t['task_status'] ?? '—'}\n'
-                '${claimLeaseMessage(t, eligible: _eligibleClaimIds.contains(t['claim_id']), showEligibility: false)}',
+            FutureBuilder(
+              future: _pickupDescriptions,
+              builder: (context, snapshot) => _eligiblePickupCard(
+                t,
+                fresh && snapshot.connectionState == ConnectionState.done
+                    ? (snapshot.data ?? const {})[t['task_id']]
+                    : null,
               ),
             ),
           ..._otherClaimedSection(),
@@ -895,7 +990,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                 ],
               ),
             ),
-          if (_hasPlanningActionError) _planningNotices(),
+          _planningNotices(),
           for (final guidance in _capacityGuidance) Text(guidance),
           FilledButton.icon(
             key: const Key('generate-route'),
@@ -919,6 +1014,12 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           if (_generated != null) _generatedRouteCard(context),
           const SizedBox(height: 20),
           const GeoSectionTitle('Your pickup routes'),
+          if (actionsEnabled &&
+              _fleet != null &&
+              error == null &&
+              _routeOperation['status'] != 'authorization_unknown' &&
+              (_overview?['routes'] as List?)?.isEmpty == true)
+            const Text('No pickup routes yet.'),
           for (final r in routingRows(_overview?['routes'] ?? []))
             PickupRouteCard(
               overview: r,
@@ -1070,9 +1171,47 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     }
   }
 
-  Set<Object?> get _eligibleClaimIds => routingRows(
-    _overview?['eligible_tasks'] ?? [],
-  ).map((task) => task['claim_id']).toSet();
+  Widget _eligiblePickupCard(
+    Map<String, dynamic> task,
+    Map<String, dynamic>? detail,
+  ) {
+    final pickup = {
+      ...task,
+      ...?detail,
+      'title': detail?['title'] ?? task['title'],
+    };
+    final claim = ClaimCard.fromJson(task);
+    final photoUrl = repository.pickupPhotoUrl;
+    final path = claim.primaryImagePath;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: DonationCardContent(
+          title: pickupTitle(pickup),
+          titleStyle: geoTitleStyle(context),
+          badge: GeoStatusChip(pickupType(task['source_type'])),
+          thumbnail:
+              fresh &&
+                  claim.isValidActive &&
+                  photoUrl != null &&
+                  path != null &&
+                  path.isNotEmpty
+              ? PickupThumbnail(path: path, resolve: photoUrl)
+              : null,
+          facts: {
+            ...pickupReferenceFacts(pickup),
+            'Weight':
+                '${routeLoadText(task['load_kg'] ?? task['listing_weight_kg'])} kg',
+            if (claim.isValidActive) 'Claim status': claim.badge,
+            if (task['task_status'] == 'CONFIRMED') 'Task status': 'Confirmed',
+          },
+          footer: Text(
+            claimLeaseMessage(task, eligible: true, showEligibility: false),
+          ),
+        ),
+      ),
+    );
+  }
 
   List<Map<String, dynamic>> get _displayClaims {
     // The protected overview is the only admission authority. Claim cards enrich
@@ -1090,7 +1229,13 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           final end = DateTime.tryParse('${card['lease_expires_at'] ?? ''}');
           return now == null || end == null || end.isAfter(now);
         })
-        .map((task) => {...?cards[task['claim_id']], ...task})
+        .map(
+          (task) => {
+            ...?cards[task['claim_id']],
+            ...task,
+            'title': task['title'] ?? cards[task['claim_id']]?['title'],
+          },
+        )
         .toList();
   }
 }
@@ -1122,6 +1267,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   String? _pendingMixedCloseRequest;
   List<Map<String, dynamic>> _resolutionClaims = [];
   bool _resolutionClaimsVerified = false;
+  Future<Map<String, Map<String, dynamic>>>? _stopDescriptions;
   Timer? _privateLocationExpiry;
   late final _executor = RouteExecutionController(repository);
   late final _checkpointRepository = ClaimCoordinationRepository(
@@ -1207,6 +1353,21 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
       }
     }
     _route = {...route, 'stops': stops};
+    _stopDescriptions =
+        _resolutionClaimsVerified &&
+            route['authorization_confirmed'] == true &&
+            const {'AUTHORISED', 'IN_PROGRESS'}.contains(route['route_status'])
+        ? repository.pickupDescriptions(
+            stops
+                .where(
+                  (stop) =>
+                      stop['source_type'] == 'DIRECT_DONATION' &&
+                      stop['donation_id'] == null,
+                )
+                .toList(),
+            _resolutionClaims,
+          )
+        : null;
   }
 
   static void _redactPrivateStopLocation(Map<String, dynamic> stop) {
@@ -1253,6 +1414,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
     _pendingMixedCloseRequest = null;
     _resolutionClaims = [];
     _resolutionClaimsVerified = false;
+    _stopDescriptions = null;
   }
 
   @override
@@ -1456,13 +1618,36 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
     );
   }
 
-  Widget _stopDetails(Map<String, dynamic> stop) {
+  Map<String, dynamic> _stopIdentity(
+    Map<String, dynamic> stop, [
+    Map<String, dynamic>? description,
+  ]) {
     final claim = _claimCardsById[stop['claim_id']];
+    return {
+      ...?claim?.raw,
+      ...stop,
+      ...?description,
+      'title': stop['title'] ?? description?['title'] ?? claim?.title,
+    };
+  }
+
+  Widget _stopDetails(
+    Map<String, dynamic> stop,
+    Map<String, dynamic>? description,
+  ) {
+    final claim = _claimCardsById[stop['claim_id']];
+    final pickup = _stopIdentity(stop, description);
     final released = stop['deferred_status'] == 'RESOLVED_UNCOLLECTED';
     final hasReconciliation = stopHasOpenReconciliation(stop);
     final feasibilityWarning = !released && stop['projected_feasible'] == false
         ? Text(
-            stopInfeasibleMessage(stop['projection_reason']),
+            stopInfeasibleMessage(
+              stop['projection_reason'],
+              started:
+                  stop['task_status'] == 'DISPATCHED' ||
+                  stop['actual_started_at'] != null,
+              canRemove: stop['can_detach'] == true,
+            ),
             key: Key('stop-infeasible-${stop['task_id']}'),
           )
         : null;
@@ -1471,19 +1656,24 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         stop['detached'] != true &&
         stop['projected_completion'] != null &&
         stop['task_status'] != 'COLLECTED';
+    final current = _currentStop;
+    final currentNeedsAttention =
+        current != null &&
+        (stopHasOpenReconciliation(current) ||
+            current['lease_expired_pending_recovery'] == true);
     final status = routeStopLabel(
       stop,
       routeStatus: _route?['route_status'] as String?,
-      currentTaskId: _currentStop?['task_id'] as String?,
+      currentTaskId: current?['task_id'] as String?,
       claimStatus: claim?.claimStatus,
       leaseIsExpired: claim?.leaseIsExpired,
-      blockedNextTaskId: _blockedNextTaskId,
+      blockedNextTaskId: currentNeedsAttention ? _blockedNextTaskId : null,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _RouteDetailHeading(
-          title: '${stop['stop_order']}. ${stop['title'] ?? 'Pickup'}',
+          title: '${stop['stop_order']}. ${pickupTitle(pickup)}',
           status: status,
           tone: status == GeoLockStatusText.reconciliationRequired
               ? GeoTone.warning
@@ -1492,11 +1682,8 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         const SizedBox(height: 12),
         _RouteDetailFacts(
           {
-            'Pickup type': switch (stop['source_type']) {
-              'DIRECT_DONATION' => 'Direct Pickup',
-              'HUB_BATCH' => 'Hub Collection',
-              _ => 'Unavailable',
-            },
+            ...pickupReferenceFacts(pickup),
+            'Pickup type': pickupType(stop['source_type']),
             'Weight': '${routeLoadText(stop['load_kg'])} kg',
             'Planned arrival': routeMytTime(stop['planned_arrival']),
             if (showProjection)
@@ -1619,8 +1806,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                       ...stop,
                       'latitude': stop['pickup_latitude'],
                       'longitude': stop['pickup_longitude'],
-                      'display_name':
-                          stop['title'] ?? 'Pickup ${stop['stop_order']}',
+                      'display_name': pickupTitle(_stopIdentity(stop)),
                       'display_address': routeDisplayAddress(
                         stop['pickup_address'],
                       ),
@@ -1691,7 +1877,16 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _stopDetails(s),
+                    FutureBuilder(
+                      future: _stopDescriptions,
+                      builder: (context, snapshot) => _stopDetails(
+                        s,
+                        fresh &&
+                                snapshot.connectionState == ConnectionState.done
+                            ? (snapshot.data ?? const {})[s['task_id']]
+                            : null,
+                      ),
+                    ),
                     if (!_isTerminal &&
                         s['detached'] != true &&
                         s['deferred_status'] != 'RESOLVED_UNCOLLECTED')

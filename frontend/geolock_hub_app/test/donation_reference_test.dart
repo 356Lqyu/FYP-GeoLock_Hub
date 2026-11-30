@@ -102,9 +102,7 @@ void main() {
         ['Jalan SS 2/24', '47300 Petaling Jaya', 'Selangor, Malaysia'],
       );
       expect(
-        addressDisplayLines(
-          '12, Jalan Meru, Klang, Selangor, 41050, Malaysia',
-        ),
+        addressDisplayLines('12, Jalan Meru, Klang, Selangor, 41050, Malaysia'),
         ['12, Jalan Meru', '41050 Klang', 'Selangor, Malaysia'],
       );
     });
@@ -117,10 +115,10 @@ void main() {
         ),
         ['Persiaran Perdana', 'Presint 1, 62000 Putrajaya', 'Malaysia'],
       );
-      expect(
-        addressDisplayLines('Shah Alam, shah alam, Selangor'),
-        ['Shah Alam', 'Selangor'],
-      );
+      expect(addressDisplayLines('Shah Alam, shah alam, Selangor'), [
+        'Shah Alam',
+        'Selangor',
+      ]);
     });
 
     test('short and typed addresses stay readable', () {
@@ -130,6 +128,75 @@ void main() {
         'Kuala Lumpur',
       ]);
       expect(addressDisplayLines('  ,  '), isEmpty);
+    });
+  });
+  group('claim references', () {
+    final cards = [
+      {
+        'claim_id': 'claim-direct',
+        'listing_id': 'listing-1',
+        'source_type': 'DIRECT_DONATION',
+      },
+      {
+        'claim_id': 'claim-hub',
+        'listing_id': 'listing-2',
+        'source_type': 'HUB_BATCH',
+      },
+      {
+        'claim_id': 'claim-other',
+        'listing_id': 'listing-3',
+        'source_type': 'DIRECT_DONATION',
+      },
+    ];
+
+    test('adds the donation or batch of a matching own claim', () {
+      final merged = mergeClaimReferences(cards, [
+        {
+          'claim_id': 'claim-direct',
+          'listing_id': 'listing-1',
+          'source_type': 'DIRECT_DONATION',
+          'donation_id': _donationId,
+          'batch_id': null,
+        },
+        {
+          'claim_id': 'claim-hub',
+          'listing_id': 'listing-2',
+          'source_type': 'HUB_BATCH',
+          'donation_id': null,
+          'batch_id': _batchId,
+        },
+      ]);
+      expect(listingReference(merged[0]), 'DN-1F0C9A2B');
+      expect(listingReference(merged[1]), 'HB-7E41D003');
+      expect(listingReference(merged[2]), isNull);
+      expect(merged[0]['claim_id'], 'claim-direct');
+    });
+
+    test('ignores rows for another listing or pickup type', () {
+      final merged = mergeClaimReferences(cards, [
+        {
+          'claim_id': 'claim-direct',
+          'listing_id': 'listing-9',
+          'source_type': 'DIRECT_DONATION',
+          'donation_id': _donationId,
+        },
+        {
+          'claim_id': 'claim-hub',
+          'listing_id': 'listing-2',
+          'source_type': 'DIRECT_DONATION',
+          'donation_id': _donationId,
+        },
+      ]);
+      expect(merged.map(listingReference), everyElement(isNull));
+    });
+
+    test('a missing or malformed response leaves the cards unchanged', () {
+      expect(mergeClaimReferences(cards, null), same(cards));
+      expect(mergeClaimReferences(cards, {'claim_id': 'x'}), same(cards));
+      expect(
+        mergeClaimReferences(cards, ['not a row']).map(listingReference),
+        everyElement(isNull),
+      );
     });
   });
 }
