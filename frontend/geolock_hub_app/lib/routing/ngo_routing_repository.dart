@@ -7,8 +7,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../claim_card.dart';
+import '../donation_reference.dart';
 import '../supabase_config.dart';
 import 'pickup_contact.dart';
+import 'route_geometry.dart';
 import 'routing_worker_client.dart';
 import 'routing_feedback.dart';
 
@@ -107,6 +109,7 @@ class NgoRoutingRepository {
     this.authorizationCapabilities,
     this.plannerConfigurationError,
     this.pickupPhotoUrl,
+    this.readClaimReferences = false,
   }) : identityChanges = identityChanges ?? const Stream.empty();
 
   factory NgoRoutingRepository.live() {
@@ -146,6 +149,7 @@ class NgoRoutingRepository {
       },
       identity: () => client.auth.currentUser?.id,
       identityChanges: client.auth.onAuthStateChange.map((_) {}),
+      readClaimReferences: true,
       pickupPhotoUrl: (path) => client.storage
           .from('geolock-donation-images')
           .createSignedUrl(path, 60),
@@ -189,6 +193,12 @@ class NgoRoutingRepository {
 
   final RpcCall _rpc;
   final Future<String> Function(String path)? pickupPhotoUrl;
+
+  /// Adds each claim's own `batch_id` / `donation_id` (from the owner-scoped
+  /// `get_my_claim_references`) to the claim cards, so routing shows the same
+  /// HB-/DN- references as My Claims. Display only; on by default for the live
+  /// app. Injected test repositories opt in explicitly.
+  final bool readClaimReferences;
   final String? plannerConfigurationError;
   String get plannerConfigurationMessage => switch (plannerConfigurationError) {
     'PLANNER_DEV_BUILD_REQUIRED' =>
@@ -966,6 +976,41 @@ class NgoRoutingRepository {
     return PickupContact.fromRow(rows.single);
   }
 
+  /// Verified road geometry of an owned active route. The database decides
+  /// which legs carry points (privacy and road-network drift); memory only.
+  Future<RouteGeometry> routeGeometry(String routeId) async {
+    final owner = identity;
+    if (owner == null) throw StateError('Sign in as an NGO.');
+    final row = _owned(
+      await _call('get_my_route_geometry', {'p_route': routeId}),
+      owner,
+    );
+    if (row['contract'] != routeGeometryContract ||
+        row['route_id'] != routeId) {
+      throw const FormatException('Route geometry did not match the route.');
+    }
+    return RouteGeometry.fromLegs(row['legs']);
+  }
+
+  /// Verified road geometry of an owned proposal, per vehicle ID.
+  Future<Map<String, RouteGeometry>> candidateGeometry(String candidate) async {
+    final owner = identity;
+    if (owner == null) throw StateError('Sign in as an NGO.');
+    final row = _owned(
+      await _call('get_my_candidate_geometry', {'p_candidate': candidate}),
+      owner,
+    );
+    if (row['contract'] != candidateGeometryContract ||
+        row['candidate_id'] != candidate) {
+      throw const FormatException('Route geometry did not match the proposal.');
+    }
+    return {
+      for (final route in routingRows(row['routes']))
+        if (route['vehicle_id'] case final String vehicle)
+          vehicle: RouteGeometry.fromLegs(route['legs']),
+    };
+  }
+
   Map<String, dynamic> _owned(Object? value, String owner) {
     final row = routingObject(value);
     if ((!row.containsKey('ngo_id') && !row.containsKey('ngo_user_id')) ||
@@ -1076,8 +1121,20 @@ class NgoRoutingRepository {
     return value;
   }
 
-  Future<List<Map<String, dynamic>>> claimedPickups() async =>
-      routingRows(await _call('get_my_claim_cards_v2'));
+  Future<List<Map<String, dynamic>>> claimedPickups() async {
+    final cards = routingRows(await _call('get_my_claim_cards_v2'));
+    if (!readClaimReferences) return cards;
+    try {
+      // Same merge as My Claims: a reference row is used only when its claim,
+      // listing and pickup type all match the card. Cards (and every ID used
+      // by route actions) stay unchanged when the read is unavailable.
+      return mergeClaimReferences([
+        for (final card in cards) Map<String, dynamic>.from(card),
+      ], await _call('get_my_claim_references'));
+    } catch (_) {
+      return cards;
+    }
+  }
 
   /// Owned display reads only. A missing address never changes plan authority.
   Future<Map<String, Map<String, dynamic>>> pickupDescriptions(

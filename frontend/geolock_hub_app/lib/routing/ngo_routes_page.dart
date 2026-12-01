@@ -18,6 +18,7 @@ import 'route_card_view.dart';
 import 'route_execution_controller.dart';
 import 'reconciliation_status.dart';
 import 'routing_policy_display.dart';
+import 'route_geometry.dart';
 import '../ui/geolock_role_style.dart';
 import '../ui/donation_card_content.dart';
 import '../ui/pickup_type_badge.dart';
@@ -65,6 +66,9 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   Map<String, String?>? _proposalRejection;
   bool _starting = false;
   Timer? _validityTicker;
+
+  /// Incremented by every successful server read: geometry is re-read then.
+  int _geometryEpoch = 0;
   DateTime? _validUntilLocal;
   late final _startExecutor = RouteExecutionController(repository);
 
@@ -104,6 +108,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           repository: repository,
           mapBuilder: widget.mapBuilder,
           contactLoader: repository.currentPickupContact,
+          routeGeometryLoader: repository.routeGeometry,
         ),
       ),
     );
@@ -387,6 +392,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   @override
   void received(Object? value) {
     final data = routingObject(value);
+    _geometryEpoch++;
     if (_generated != null) {
       final status = data['candidate_status'];
       if (status is Map) {
@@ -530,6 +536,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           repository: repository,
           mapBuilder: widget.mapBuilder,
           contactLoader: repository.currentPickupContact,
+          routeGeometryLoader: repository.routeGeometry,
         ),
       ),
     );
@@ -695,6 +702,20 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                         : const {},
                     photoResolver: fresh ? repository.pickupPhotoUrl : null,
                     mapBuilder: widget.mapBuilder,
+                    // Not gated on `fresh`: that flag lapses 30 s after each
+                    // read and on every app pause, which used to drop a
+                    // still-valid path. Every geometry read is re-authorized
+                    // by the database; it is re-read when the page re-reads
+                    // the server, the account changes or the proposal
+                    // expires (its deadline includes every claim's lease).
+                    geometryLoader: candidate['candidate_id'] is String
+                        ? () => repository.candidateGeometry(
+                            candidate['candidate_id'] as String,
+                          )
+                        : null,
+                    geometryKey:
+                        '${repository.identity}|$_geometryEpoch|'
+                        '$_proposalExpired',
                   ),
                 ),
               ],
@@ -1178,6 +1199,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
               titleStyle: geoTitleStyle(context),
               badge: GeoStatusChip(card.badge),
               facts: {
+                ...pickupReferenceFacts(card.raw),
                 if (card.listingWeightKg case final weight?)
                   'Weight': '$weight kg',
                 'Pickup type': otherClaimedPickupType(card),
@@ -1306,9 +1328,16 @@ class NgoRouteDetailPage extends StatefulWidget {
     this.coordinationRepository,
     this.contactLoader,
     this.dialer,
+    this.routeGeometryLoader,
+    this.geometryMapBuilder,
   });
   final String routeId;
   final RoutingMapBuilder? mapBuilder;
+
+  /// Verified road geometry read. Defaults to none (markers only); the
+  /// routes page passes the owner-scoped `get_my_route_geometry` RPC.
+  final Future<RouteGeometry> Function(String route)? routeGeometryLoader;
+  final RoutingGeometryMapBuilder? geometryMapBuilder;
   final NgoRoutingRepository? repository;
 
   /// Current pickup contact read. Defaults to the owner-scoped
@@ -1337,6 +1366,9 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   bool _resolutionClaimsVerified = false;
   Future<Map<String, Map<String, dynamic>>>? _stopDescriptions;
   Timer? _privateLocationExpiry;
+
+  /// Incremented by every successful route read: geometry is re-read then.
+  int _geometryEpoch = 0;
 
   /// Contact of the current pickup (memory only), and the stop it belongs to.
   /// Cleared whenever the route read is refreshed, invalidated or redacted.
@@ -1399,6 +1431,7 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   @override
   void received(Object? value) {
     final data = routingObject(value);
+    _geometryEpoch++;
     final route = routingObject(data['route']);
     _execution = routingObject(data['execution']);
     _pendingMixedCloseRequest = data['pending_mixed_close_request'] as String?;
@@ -1951,6 +1984,21 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
             ProposedRouteMap(
               key: ValueKey('authorized-map-${widget.routeId}'),
               mapBuilder: widget.mapBuilder,
+              geometryMapBuilder: widget.geometryMapBuilder,
+              geometryLoader: widget.routeGeometryLoader == null
+                  ? null
+                  : () => widget.routeGeometryLoader!(widget.routeId),
+              // Re-read (and clear) the road path whenever a stop changes.
+              geometryKey: [
+                repository.identity,
+                _geometryEpoch,
+                _route!['route_status'],
+                _route!['actual_started_at'],
+                for (final stop in routingRows(_route!['stops']))
+                  '${stop['task_id']}:${stop['task_status']}:'
+                      '${stop['deferred_status']}:${stop['actual_started_at']}:'
+                      '${stop['pickup_latitude'] != null}',
+              ].join('|'),
               route: {
                 'depot': _route!['depot'],
                 'stops': [

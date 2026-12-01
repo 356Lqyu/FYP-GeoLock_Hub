@@ -1,4 +1,6 @@
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../claim_card.dart';
@@ -6,6 +8,7 @@ import '../ui/donation_card_content.dart';
 import '../ui/geolock_role_style.dart';
 import 'ngo_routing_repository.dart';
 import 'pickup_identity.dart';
+import 'route_geometry.dart';
 import 'route_display_formatters.dart';
 
 typedef RoutingMapBuilder = Widget Function(Set<Marker> markers);
@@ -34,7 +37,12 @@ Set<Marker> proposedMarkers(
       Marker(
         markerId: const MarkerId('depot'),
         position: depot,
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
+        icon:
+            icons[0] ??
+            BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
+        anchor: icons[0] == null
+            ? const Offset(0.5, 1)
+            : const Offset(0.5, 0.5),
         infoWindow: const InfoWindow(title: 'NGO depot — start and return'),
       ),
     );
@@ -57,68 +65,265 @@ Set<Marker> proposedMarkers(
   return result;
 }
 
-/// Markers only. No Directions request, route polyline or substituted costs.
+/// Test seam that also receives the road polylines.
+typedef RoutingGeometryMapBuilder =
+    Widget Function(Set<Marker> markers, Set<Polyline> polylines);
+
+/// The map claims every gesture that starts inside it (one-finger pan, pinch
+/// zoom, rotate), so the surrounding Route Details list cannot steal the drag.
+/// Gestures that start outside the map still scroll the page.
+const Set<Factory<OneSequenceGestureRecognizer>> routeMapGestureRecognizers = {
+  Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+};
+
+/// Fits the camera to the route at most once per map, and never after the user
+/// has touched the map.
+class RouteCameraFit {
+  bool _userMoved = false;
+  bool _fittedGeometry = false;
+  bool get userMoved => _userMoved;
+  void userInteracted() => _userMoved = true;
+
+  /// Whether to fit now. [withGeometry] is true once road points are known:
+  /// the first such fit is allowed (it widens the marker-only view), later
+  /// re-reads never move the camera again.
+  bool shouldFit({required bool withGeometry}) {
+    if (_userMoved) return false;
+    if (!withGeometry) return !_fittedGeometry;
+    if (_fittedGeometry) return false;
+    _fittedGeometry = true;
+    return true;
+  }
+}
+
+/// The production map. Kept separate so its gesture configuration is testable.
+GoogleMap buildRouteGoogleMap({
+  required Set<Marker> markers,
+  required Set<Polyline> polylines,
+  required void Function(GoogleMapController) onMapCreated,
+}) => GoogleMap(
+  initialCameraPosition: CameraPosition(
+    target: markers.first.position,
+    zoom: 13,
+  ),
+  markers: markers,
+  polylines: polylines,
+  gestureRecognizers: routeMapGestureRecognizers,
+  scrollGesturesEnabled: true,
+  zoomGesturesEnabled: true,
+  rotateGesturesEnabled: true,
+  tiltGesturesEnabled: false,
+  zoomControlsEnabled: true,
+  myLocationEnabled: false,
+  myLocationButtonEnabled: false,
+  mapToolbarEnabled: false,
+  onMapCreated: onMapCreated,
+);
+
+/// Depot and numbered pickup markers, plus the road path the database
+/// verified (see [routePolylines]). Legs without verified geometry are left
+/// out: no Directions request, straight line or substituted cost is ever drawn.
 class ProposedRouteMap extends StatefulWidget {
-  const ProposedRouteMap({super.key, required this.route, this.mapBuilder});
+  const ProposedRouteMap({
+    super.key,
+    required this.route,
+    this.mapBuilder,
+    this.geometryLoader,
+    this.geometryKey,
+    this.geometryMapBuilder,
+  });
   final Map<String, dynamic> route;
+
+  /// Markers-only test seam (no geometry is fetched with it).
   final RoutingMapBuilder? mapBuilder;
+
+  /// Owner-scoped geometry read. Null: markers only.
+  final Future<RouteGeometry?> Function()? geometryLoader;
+
+  /// Identity of the read: route or candidate, signed-in account and the
+  /// page's server-read generation. Geometry is re-read (and the old path
+  /// cleared) only when this changes; ordinary rebuilds keep it.
+  final Object? geometryKey;
+  final RoutingGeometryMapBuilder? geometryMapBuilder;
   @override
   State<ProposedRouteMap> createState() => _ProposedRouteMapState();
 }
 
 class _ProposedRouteMapState extends State<ProposedRouteMap> {
   final Map<int, BitmapDescriptor> _icons = {};
+  final RouteCameraFit _camera = RouteCameraFit();
+  RouteGeometry? _geometry;
+  bool _loading = false;
+  bool _failed = false;
+  int _generation = 0;
+  GoogleMapController? _controller;
+
+  bool get _fetches =>
+      widget.geometryLoader != null &&
+      (widget.mapBuilder == null || widget.geometryMapBuilder != null);
+
   @override
   void initState() {
     super.initState();
     if (widget.mapBuilder == null &&
+        widget.geometryMapBuilder == null &&
         proposedMarkers(widget.route, {}).isNotEmpty) {
-      _numberIcons();
+      _drawIcons();
+    }
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant ProposedRouteMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.geometryKey != widget.geometryKey ||
+        (oldWidget.geometryLoader == null) != (widget.geometryLoader == null)) {
+      _load();
     }
   }
 
-  Future<void> _numberIcons() async {
+  @override
+  void dispose() {
+    _generation++;
+    super.dispose();
+  }
+
+  /// Clears the previous path first (authorization is re-checked by every
+  /// read), then shows only the newest response.
+  Future<void> _load() async {
+    final generation = ++_generation;
+    _geometry = null;
+    _failed = false;
+    _loading = _fetches;
+    if (!_fetches) return;
+    RouteGeometry? result;
+    var failed = false;
+    try {
+      result = await widget.geometryLoader!();
+    } catch (_) {
+      failed = true; // A failed read is not "no path": offer Retry.
+    }
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      _geometry = result;
+      _failed = failed;
+      _loading = false;
+    });
+    _fit();
+  }
+
+  void _retry() => setState(() {
+    _load();
+  });
+
+  /// Legs are drawn only between points that are shown as markers: a pickup
+  /// whose marker is hidden (for example its lease is about to expire) never
+  /// has a road line leading to it.
+  RouteGeometry? get _visibleGeometry {
+    final geometry = _geometry;
+    if (geometry == null) return null;
+    final shown = {
+      for (final stop in routingRows(widget.route['stops'] ?? []))
+        if (routingPoint(stop) != null) stop['task_id'],
+    };
+    return geometry.limitedTo(shown);
+  }
+
+  void _fit() {
+    final controller = _controller;
+    final points = _visibleGeometry?.drawnPoints.toList() ?? const <LatLng>[];
+    if (controller == null ||
+        !_camera.shouldFit(withGeometry: points.isNotEmpty)) {
+      return;
+    }
+    final bounds = routeBounds([
+      for (final marker in proposedMarkers(widget.route, const {}))
+        marker.position,
+      ...points,
+    ]);
+    if (bounds != null) {
+      controller.animateCamera(CameraUpdate.newLatLngBounds(bounds, 48));
+    }
+  }
+
+  Future<BitmapDescriptor?> _icon(void Function(Canvas canvas) paint) async {
+    final recorder = ui.PictureRecorder();
+    paint(Canvas(recorder));
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(64, 64);
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    return bytes == null
+        ? null
+        : BitmapDescriptor.bytes(
+            bytes.buffer.asUint8List(),
+            width: 40,
+            height: 40,
+          );
+  }
+
+  void _label(Canvas canvas, String text, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    painter.paint(
+      canvas,
+      Offset(32 - painter.width / 2, 32 - painter.height / 2),
+    );
+  }
+
+  Future<void> _drawIcons() async {
+    // Depot: a square house badge, unlike the round numbered pickups.
+    final depot = await _icon((canvas) {
+      final outer = RRect.fromRectAndRadius(
+        const Rect.fromLTWH(3, 3, 58, 58),
+        const Radius.circular(12),
+      );
+      canvas.drawRRect(outer, Paint()..color = Colors.white);
+      canvas.drawRRect(
+        outer.deflate(4),
+        Paint()..color = const Color(0xFF1565C0),
+      );
+      _label(
+        canvas,
+        String.fromCharCode(Icons.home.codePoint),
+        TextStyle(
+          fontFamily: Icons.home.fontFamily,
+          package: Icons.home.fontPackage,
+          color: Colors.white,
+          fontSize: 36,
+        ),
+      );
+    });
+    if (!mounted) return;
+    if (depot != null) setState(() => _icons[0] = depot);
     final count = routingRows(widget.route['stops'] ?? []).length;
     for (var number = 1; number <= count; number++) {
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawCircle(
-        const Offset(32, 32),
-        29,
-        Paint()..color = Colors.white,
-      );
-      canvas.drawCircle(
-        const Offset(32, 32),
-        25,
-        Paint()..color = Colors.deepOrange,
-      );
-      final text = TextPainter(
-        text: TextSpan(
-          text: '$number',
-          style: const TextStyle(
+      final icon = await _icon((canvas) {
+        canvas.drawCircle(
+          const Offset(32, 32),
+          29,
+          Paint()..color = Colors.white,
+        );
+        canvas.drawCircle(
+          const Offset(32, 32),
+          25,
+          Paint()..color = Colors.deepOrange,
+        );
+        _label(
+          canvas,
+          '$number',
+          const TextStyle(
             color: Colors.white,
             fontSize: 25,
             fontWeight: FontWeight.bold,
           ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      text.paint(canvas, Offset(32 - text.width / 2, 32 - text.height / 2));
-      final picture = recorder.endRecording();
-      final image = await picture.toImage(64, 64);
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      image.dispose();
-      picture.dispose();
-      if (!mounted) return;
-      if (bytes != null) {
-        setState(
-          () => _icons[number] = BitmapDescriptor.bytes(
-            bytes.buffer.asUint8List(),
-            width: 40,
-            height: 40,
-          ),
         );
-      }
+      });
+      if (!mounted) return;
+      if (icon != null) setState(() => _icons[number] = icon);
     }
   }
 
@@ -128,37 +333,62 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
     if (markers.isEmpty) {
       return const Text('Map coordinates unavailable for this saved response.');
     }
-    if (widget.mapBuilder != null) return widget.mapBuilder!(markers);
-    return SizedBox(
-      height: 280,
-      child: GoogleMap(
-        initialCameraPosition: CameraPosition(
-          target: markers.first.position,
-          zoom: 13,
-        ),
-        markers: markers,
-        polylines: const <Polyline>{},
-        myLocationEnabled: false,
-        myLocationButtonEnabled: false,
-        mapToolbarEnabled: false,
-        zoomControlsEnabled: true,
-        onMapCreated: (controller) {
-          final points = markers.map((m) => m.position).toList();
-          if (points.length < 2) return;
-          final lats = points.map((p) => p.latitude).toList()..sort();
-          final lons = points.map((p) => p.longitude).toList()..sort();
-          if (lats.first == lats.last && lons.first == lons.last) return;
-          controller.animateCamera(
-            CameraUpdate.newLatLngBounds(
-              LatLngBounds(
-                southwest: LatLng(lats.first, lons.first),
-                northeast: LatLng(lats.last, lons.last),
-              ),
-              48,
+    if (widget.geometryMapBuilder == null && widget.mapBuilder != null) {
+      return widget.mapBuilder!(markers);
+    }
+    final geometry = _visibleGeometry;
+    final polylines = routePolylines(
+      geometry,
+      primary: Theme.of(context).colorScheme.primary,
+    );
+    final state = _fetches
+        ? routeGeometryState(geometry, loading: _loading, failed: _failed)
+        : RouteGeometryState.unavailable;
+    final note = routeGeometryMessage(state);
+    final map =
+        widget.geometryMapBuilder?.call(markers, polylines) ??
+        SizedBox(
+          height: 280,
+          child: Listener(
+            // Any touch inside the map stops automatic camera fitting.
+            onPointerDown: (_) => _camera.userInteracted(),
+            child: buildRouteGoogleMap(
+              markers: markers,
+              polylines: polylines,
+              onMapCreated: (controller) {
+                _controller = controller;
+                _fit();
+              },
             ),
-          );
-        },
-      ),
+          ),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        map,
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Text(
+                    note,
+                    key: const Key('route-geometry-note'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                if (state == RouteGeometryState.readFailed)
+                  TextButton(
+                    key: const Key('route-geometry-retry'),
+                    onPressed: _retry,
+                    child: const Text('Retry'),
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }
@@ -172,11 +402,23 @@ class ProposedRouteView extends StatefulWidget {
     this.descriptions = const {},
     this.mapBuilder,
     this.photoResolver,
+    this.geometryLoader,
+    this.geometryKey,
+    this.geometryMapBuilder,
   });
   final Map<String, dynamic> candidate;
   final List<Map<String, dynamic>> fleet, tasks;
   final Map<String, Map<String, dynamic>> descriptions;
   final RoutingMapBuilder? mapBuilder;
+
+  /// Owner-scoped verified road geometry of this proposal, per vehicle ID.
+  /// Null: markers only.
+  final Future<Map<String, RouteGeometry>> Function()? geometryLoader;
+
+  /// Changes when the page re-reads the server or the account changes; the
+  /// geometry is then read again. Ordinary rebuilds keep the current path.
+  final Object? geometryKey;
+  final RoutingGeometryMapBuilder? geometryMapBuilder;
   final Future<String> Function(String path)? photoResolver;
   @override
   State<ProposedRouteView> createState() => _ProposedRouteViewState();
@@ -184,6 +426,7 @@ class ProposedRouteView extends StatefulWidget {
 
 class _ProposedRouteViewState extends State<ProposedRouteView> {
   int? _selectedMap;
+  Future<Map<String, RouteGeometry>>? _geometries;
   String value(Object? v) => v is num ? v.toStringAsFixed(2) : 'Unavailable';
 
   @override
@@ -193,7 +436,44 @@ class _ProposedRouteViewState extends State<ProposedRouteView> {
         oldWidget.candidate['candidate_id'] !=
             widget.candidate['candidate_id']) {
       _selectedMap = null;
+      _geometries = null;
     }
+    if (oldWidget.geometryKey != widget.geometryKey ||
+        (oldWidget.geometryLoader == null) != (widget.geometryLoader == null)) {
+      _geometries = null;
+    }
+  }
+
+  /// Geometry of one vehicle route, only when its legs follow exactly the
+  /// displayed stop order.
+  Future<RouteGeometry?> _vehicleGeometry(Map<String, dynamic> route) async {
+    final read = _geometries ??= widget.geometryLoader!();
+    final Map<String, RouteGeometry> all;
+    try {
+      all = await read;
+    } catch (_) {
+      // Let Retry (or the next vehicle map) read again.
+      if (identical(_geometries, read)) _geometries = null;
+      rethrow;
+    }
+    final geometry = all[route['vehicle_id']];
+    final order = [
+      for (final stop in routingRows(route['stops'] ?? [])) stop['task_id'],
+    ];
+    if (geometry == null ||
+        geometry.stopOrder.length != order.length ||
+        geometry.stopOrder.indexed.any((e) => e.$2 != order[e.$1])) {
+      return null;
+    }
+    return geometry;
+  }
+
+  String _referenceLine(Map<String, dynamic> pickup) {
+    final facts = pickupReferenceFacts(pickup);
+    if (facts.isEmpty) return 'Reference unavailable';
+    return [
+      for (final fact in facts.entries) '${fact.key} ${fact.value}',
+    ].join(' · ');
   }
 
   Widget? _operatingCost(
@@ -416,11 +696,15 @@ class _ProposedRouteViewState extends State<ProposedRouteView> {
                         'Pickup',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
-                  if (_displayText(id) case final reference?)
-                    Text(
-                      'Ref. ${reference.length > 8 ? '${reference.substring(0, 8)}…' : reference}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                  // The same HB-/DN- reference as My Claims (never a task UUID).
+                  Text(
+                    _referenceLine({
+                      ...?widget.descriptions[id],
+                      ...?pickups[id],
+                    }),
+                    key: ValueKey('unserved-reference-$id'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                   if (reasons[id] case final reason?) Text(reason),
                 ],
               ],
@@ -502,12 +786,18 @@ class _ProposedRouteViewState extends State<ProposedRouteView> {
                     ),
                   ),
                   if (_selectedMap == index) ...[
-                    const Text('Pickup and depot markers only.'),
                     const SizedBox(height: 6),
                     ProposedRouteMap(
                       key: ValueKey('${candidate['snapshot_id']}-$index'),
                       route: vehicle.map,
                       mapBuilder: widget.mapBuilder,
+                      geometryMapBuilder: widget.geometryMapBuilder,
+                      geometryKey:
+                          '${candidate['candidate_id']}|$index|'
+                          '${widget.geometryKey}',
+                      geometryLoader: widget.geometryLoader == null
+                          ? null
+                          : () => _vehicleGeometry(routes[index]),
                     ),
                   ],
                 ],
