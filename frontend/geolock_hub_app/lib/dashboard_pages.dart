@@ -21,12 +21,17 @@ import 'routing/reconciliation_status.dart';
 import 'auth/auth_pages.dart' as hub_auth;
 import 'hub_admin/hub_admin_controller.dart';
 import 'hub_admin/hub_dropoff_page.dart';
+import 'hub_admin/hub_dropoff_pass.dart';
 import 'hub_admin/hub_inventory_page.dart';
 import 'hub_admin/hub_listing_page.dart';
 import 'hub_admin/hub_notification_page.dart';
 import 'hub_admin/hub_service.dart';
 import 'hub_admin/hub_service_rules_page.dart';
 import 'hub_admin/hub_widgets.dart';
+import 'notifications/notification_feed.dart';
+import 'notifications/notification_history.dart';
+import 'notifications/notification_page.dart';
+import 'notifications/notification_repository.dart';
 import 'ui/donation_card_content.dart';
 import 'ui/geolock_role_style.dart';
 import 'ui/myt_timestamp.dart';
@@ -35,6 +40,54 @@ const _mint = Color(0xffedfbf7);
 const _green = Color(0xff2f806c);
 const _ink = Color(0xff102c2a);
 final _dashboardDb = Supabase.instance.client;
+
+void _openNotifications(BuildContext context, NotificationRole role) {
+  final owner = _dashboardDb.auth.currentUser?.id;
+  if (owner == null) return;
+  final repository = NotificationRepository(
+    role: role,
+    owner: owner,
+    identity: () => _dashboardDb.auth.currentUser?.id,
+    rpc: (name, params) async => _dashboardDb.rpc(name, params: params),
+  );
+  final history = NotificationHistory(
+    scope: role == NotificationRole.donor
+        ? NotificationScope.donor
+        : NotificationScope.ngo,
+    isCurrent: () => repository.isCurrent,
+    rpc: (name, params) async => _dashboardDb.rpc(name, params: params),
+    legacy: repository.load,
+  );
+  Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => NotificationPage(
+        load: repository.load,
+        loadHistory: (after) => history.load(after: after),
+        isCurrent: () => repository.isCurrent,
+        identityChanges: _dashboardDb.auth.onAuthStateChange.map((_) {}),
+        buildDestination: (target) => switch ((role, target.destination)) {
+          (NotificationRole.donor, NotificationDestination.donation) =>
+            DonationDetailPage(donationId: target.id),
+          (NotificationRole.donor, NotificationDestination.dropOffPass) =>
+            HubDropOffPassPage(donationId: target.id),
+          (
+            NotificationRole.donor,
+            NotificationDestination.donorReconciliation,
+          ) =>
+            ClaimReconciliationPage(donationId: target.id, viewerRole: 'DONOR'),
+          (NotificationRole.ngo, NotificationDestination.claim) =>
+            ClaimPickupDetailPage(claimId: target.id),
+          (NotificationRole.ngo, NotificationDestination.ngoReconciliation) =>
+            ClaimReconciliationPage(claimId: target.id, viewerRole: 'NGO'),
+          (NotificationRole.ngo, NotificationDestination.route) =>
+            NgoRouteDetailPage(routeId: target.id),
+          _ => null,
+        },
+      ),
+    ),
+  );
+}
 
 class RoleNavigationShell extends StatefulWidget {
   final String role;
@@ -136,24 +189,41 @@ class _RoleNavigationShellState extends State<RoleNavigationShell> {
     });
   }
 
-  Widget _ngoTab(int index) {
+  Widget _ngoTab(int index, Widget? notificationAction) {
     final signal = _ngoTabRefreshSignals[index];
     return switch (index) {
-      0 => NgoHomePage(refreshSignal: signal),
-      1 => EligibleListingsPage(refreshSignal: signal),
-      2 => MyClaimsPage(refreshSignal: signal),
-      3 => NgoPickupsPage(refreshSignal: signal),
-      _ => RoleProfilePage(role: 'NGO', refreshSignal: signal),
+      0 => NgoHomePage(refreshSignal: signal, showHeader: false),
+      1 => EligibleListingsPage(
+        refreshSignal: signal,
+        notificationAction: notificationAction,
+      ),
+      2 => MyClaimsPage(
+        refreshSignal: signal,
+        notificationAction: notificationAction,
+      ),
+      3 => NgoPickupsPage(
+        refreshSignal: signal,
+        notificationAction: notificationAction,
+      ),
+      _ => RoleProfilePage(
+        role: 'NGO',
+        refreshSignal: signal,
+        showHeader: false,
+      ),
     };
   }
 
   Widget _donorTab(int index) {
     final signal = _donorTabRefreshSignals[index];
     return switch (index) {
-      0 => DonorHomePage(refreshSignal: signal, onDonations: () => _select(1)),
-      1 => DonorMyDonationsPage(refreshSignal: signal),
-      2 => const DonorImpactPage(),
-      _ => const RoleProfilePage(role: 'DONOR'),
+      0 => DonorHomePage(
+        refreshSignal: signal,
+        onDonations: () => _select(1),
+        showHeader: false,
+      ),
+      1 => DonorMyDonationsPage(refreshSignal: signal, showHeader: false),
+      2 => const DonorImpactPage(showHeader: false),
+      _ => const RoleProfilePage(role: 'DONOR', showHeader: false),
     };
   }
 
@@ -165,6 +235,20 @@ class _RoleNavigationShellState extends State<RoleNavigationShell> {
       );
     }
     if (widget.role == 'HUB_ADMIN') return const HubAdminHomePage();
+    final isDonor = widget.role == 'DONOR';
+    final isNgo = widget.role == 'NGO';
+    final hasNotifications = isDonor || isNgo;
+    final bell = hasNotifications
+        ? NotificationBell(
+            onPressed: () => _openNotifications(
+              context,
+              isDonor ? NotificationRole.donor : NotificationRole.ngo,
+            ),
+          )
+        : null;
+    final usesShellAppBar =
+        hasNotifications &&
+        (isDonor || _index == 0 || _index == _tabs.length - 1);
     return PopScope(
       canPop: _index == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -172,14 +256,27 @@ class _RoleNavigationShellState extends State<RoleNavigationShell> {
       },
       child: Scaffold(
         backgroundColor: _mint,
+        appBar: usesShellAppBar
+            ? AppBar(
+                automaticallyImplyLeading: false,
+                backgroundColor: _mint,
+                surfaceTintColor: Colors.transparent,
+                title: GeoLockHeader(compact: _index != 0),
+                actions: [?bell],
+              )
+            : null,
         body: SafeArea(
+          top: !usesShellAppBar,
           bottom: false,
           child: IndexedStack(
             index: _index,
             children: [
               for (var index = 0; index < _tabs.length; index++)
                 if (widget.role == 'NGO')
-                  _ngoTab(index)
+                  _ngoTab(
+                    index,
+                    index == _index && !usesShellAppBar ? bell : null,
+                  )
                 else if (widget.role == 'DONOR')
                   _donorTab(index)
                 else
@@ -272,12 +369,14 @@ class _RoleTab {
 class DonorHomePage extends StatefulWidget {
   final VoidCallback onDonations;
   final int refreshSignal;
+  final bool showHeader;
   final Future<List<Map<String, dynamic>>> Function()? donationsLoader;
   final Future<Map<String, dynamic>?> Function()? profileLoader;
   const DonorHomePage({
     super.key,
     required this.onDonations,
     this.refreshSignal = 0,
+    this.showHeader = true,
     this.donationsLoader,
     this.profileLoader,
   });
@@ -351,8 +450,10 @@ class _DonorHomePageState extends State<DonorHomePage> {
     child: ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
-        const GeoLockHeader(),
-        const SizedBox(height: 22),
+        if (widget.showHeader) ...[
+          const GeoLockHeader(),
+          const SizedBox(height: 22),
+        ],
         FutureBuilder<Map<String, dynamic>?>(
           future: _profile,
           builder: (context, snapshot) {
@@ -505,6 +606,7 @@ bool _active(String? s) => const {
 
 class DonorMyDonationsPage extends StatefulWidget {
   final int refreshSignal;
+  final bool showHeader;
   final Future<List<Map<String, dynamic>>> Function()? donationsLoader;
 
   /// Open handover-reconciliation cases for the signed-in donor
@@ -518,6 +620,7 @@ class DonorMyDonationsPage extends StatefulWidget {
   const DonorMyDonationsPage({
     super.key,
     this.refreshSignal = 0,
+    this.showHeader = true,
     this.donationsLoader,
     this.reconciliationCasesLoader,
     this.coordinationRepository,
@@ -704,8 +807,10 @@ class _DonorMyDonationsPageState extends State<DonorMyDonationsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const GeoLockHeader(compact: true),
-            const SizedBox(height: 14),
+            if (widget.showHeader) ...[
+              const GeoLockHeader(compact: true),
+              const SizedBox(height: 14),
+            ],
             Text(
               'My Donations',
               style: Theme.of(
@@ -921,6 +1026,7 @@ class _DonorMyDonationsPageState extends State<DonorMyDonationsPage> {
 
 class NgoHomePage extends StatefulWidget {
   final int refreshSignal;
+  final bool showHeader;
   final Future<Object?> Function()? listingsLoader;
   final Future<Object?> Function()? claimsLoader;
   final Future<bool> Function()? routingLoader;
@@ -929,6 +1035,7 @@ class NgoHomePage extends StatefulWidget {
   const NgoHomePage({
     super.key,
     this.refreshSignal = 0,
+    this.showHeader = true,
     this.listingsLoader,
     this.claimsLoader,
     this.routingLoader,
@@ -1062,8 +1169,10 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
     child: ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
       children: [
-        const GeoLockHeader(),
-        const SizedBox(height: 22),
+        if (widget.showHeader) ...[
+          const GeoLockHeader(),
+          const SizedBox(height: 22),
+        ],
         FutureBuilder<String?>(
           future: _ngoName,
           builder: (context, snapshot) => Column(
@@ -1268,9 +1377,29 @@ class _HubAdminHomePageState extends State<HubAdminHomePage> {
   Future<void> _checkBell() async {
     final c = _controller;
     if (c == null || !mounted) return;
+    final owner = _dashboardDb.auth.currentUser?.id;
+    if (owner == null) return;
+    final hubId = c.hubId;
+    bool isCurrent() =>
+        mounted &&
+        _controller == c &&
+        c.hubId == hubId &&
+        _dashboardDb.auth.currentUser?.id == owner;
     try {
-      final items = await HubService.activity(c.hubId, limit: 60);
-      c.unreadCount = await HubNotificationStore.unreadCount(c.hubId, items);
+      final history = hubNotificationHistory(
+        hubId,
+        isCurrent: isCurrent,
+        legacyLimit: 60,
+      );
+      final batch = await history.load(pageSize: 60);
+      if (!isCurrent()) return;
+      final unread = await HubNotificationStore.unreadTimes(
+        hubId,
+        orderedNotifications(batch.items).map((item) => item.occurredAt),
+        owner: owner,
+        isCurrent: isCurrent,
+      );
+      if (isCurrent()) c.unreadCount = unread;
     } catch (_) {
       // Each page shows its own errors.
     }
@@ -1321,12 +1450,13 @@ class _HubAdminHomePageState extends State<HubAdminHomePage> {
       },
       child: Scaffold(
         backgroundColor: _mint,
-        appBar: onProfile
-            ? null
-            : AppBar(
-                backgroundColor: _mint,
-                surfaceTintColor: Colors.transparent,
-                title: Text(
+        appBar: AppBar(
+          automaticallyImplyLeading: !onProfile,
+          backgroundColor: _mint,
+          surfaceTintColor: Colors.transparent,
+          title: onProfile
+              ? const GeoLockHeader(compact: true)
+              : Text(
                   c.hub.name,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -1334,27 +1464,25 @@ class _HubAdminHomePageState extends State<HubAdminHomePage> {
                     color: _ink,
                   ),
                 ),
-                actions: [
-                  IconButton(
-                    tooltip: 'Notifications',
-                    onPressed: () => _open(HubNotificationPage(controller: c)),
-                    icon: Badge(
-                      isLabelVisible: c.unreadCount > 0,
-                      label: Text(
-                        c.unreadCount > 99 ? '99+' : '${c.unreadCount}',
-                      ),
-                      child: const Icon(Icons.notifications_none),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Categories, hours & storage',
-                    onPressed: () => _open(HubServiceRulesPage(hub: c.hub)),
-                    icon: const Icon(Icons.tune),
-                  ),
-                ],
+          actions: [
+            if (!onProfile)
+              IconButton(
+                tooltip: 'Categories, hours & storage',
+                onPressed: () => _open(HubServiceRulesPage(hub: c.hub)),
+                icon: const Icon(Icons.tune),
               ),
+            NotificationBell(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => HubNotificationPage(controller: c),
+                ),
+              ),
+              unreadCount: c.unreadCount,
+            ),
+          ],
+        ),
         body: SafeArea(
-          top: onProfile,
+          top: false,
           bottom: false,
           child: IndexedStack(
             index: _tab.index,
@@ -1363,7 +1491,11 @@ class _HubAdminHomePageState extends State<HubAdminHomePage> {
               HubDropOffPage(controller: c),
               HubInventoryManagePage(controller: c),
               HubListingPage(controller: c),
-              RoleProfilePage(role: 'HUB_ADMIN', onHubChanged: _reloadHub),
+              RoleProfilePage(
+                role: 'HUB_ADMIN',
+                onHubChanged: _reloadHub,
+                showHeader: false,
+              ),
             ],
           ),
         ),
@@ -1432,7 +1564,11 @@ class _HubDashboardPageState extends State<HubDashboardPage>
   }
 
   void _onControllerChanged() {
-    if (hubNeedsReload(_c) && mounted) setState(() => _data = _load());
+    if (hubNeedsReload(_c) && mounted) {
+      setState(() {
+        _data = _load();
+      });
+    }
   }
 
   Future<_DashboardData> _load() async {
@@ -1982,11 +2118,20 @@ class _HubOperationsTabState extends State<HubOperationsTab> {
 class NgoPickupsPage extends StatelessWidget {
   final int refreshSignal;
   final Future<Object?> Function()? claimsLoader;
-  const NgoPickupsPage({super.key, this.refreshSignal = 0, this.claimsLoader});
+  final Widget? notificationAction;
+  const NgoPickupsPage({
+    super.key,
+    this.refreshSignal = 0,
+    this.claimsLoader,
+    this.notificationAction,
+  });
   @override
   Widget build(BuildContext context) => claimsLoader != null
       ? MyClaimsPage(refreshSignal: refreshSignal, claimsLoader: claimsLoader)
-      : NgoRoutesPage(refreshSignal: refreshSignal);
+      : NgoRoutesPage(
+          refreshSignal: refreshSignal,
+          notificationAction: notificationAction,
+        );
 }
 
 /// Donor impact numbers, all derived from get_my_donation_dashboard_v2 rows.
@@ -2031,9 +2176,15 @@ class DonorImpactSummary {
 }
 
 class DonorImpactPage extends StatefulWidget {
+  final bool showHeader;
+
   /// Overrides get_my_donation_dashboard_v2 (used by tests).
   final Future<Object?> Function()? dashboardLoader;
-  const DonorImpactPage({super.key, this.dashboardLoader});
+  const DonorImpactPage({
+    super.key,
+    this.dashboardLoader,
+    this.showHeader = true,
+  });
   @override
   State<DonorImpactPage> createState() => _DonorImpactPageState();
 }
@@ -2065,9 +2216,12 @@ class _DonorImpactPageState extends State<DonorImpactPage> {
     builder: (context, snapshot) {
       if (snapshot.hasError) {
         return Scaffold(
-          appBar: AppBar(title: const Text('Your Impact')),
+          appBar: widget.showHeader
+              ? AppBar(title: const Text('Your Impact'))
+              : null,
           body: DashboardErrorCard(
             message:
+                '${widget.showHeader ? '' : 'Your Impact\n'}'
                 'Impact totals require donor-owned donation history.\n${snapshot.error}',
             onRetry: () => setState(() => _data = _load()),
           ),
@@ -2111,8 +2265,10 @@ class _DonorImpactPageState extends State<DonorImpactPage> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            const GeoLockHeader(compact: true),
-            const SizedBox(height: 24),
+            if (widget.showHeader) ...[
+              const GeoLockHeader(compact: true),
+              const SizedBox(height: 24),
+            ],
             Text(
               'Your Impact',
               style: theme.textTheme.headlineSmall?.copyWith(
@@ -2185,12 +2341,14 @@ class _DonorImpactPageState extends State<DonorImpactPage> {
 class RoleProfilePage extends StatefulWidget {
   final String role;
   final int refreshSignal;
+  final bool showHeader;
   final Future<Object?> Function()? profileLoader;
   final VoidCallback? onHubChanged;
   const RoleProfilePage({
     super.key,
     required this.role,
     this.refreshSignal = 0,
+    this.showHeader = true,
     this.profileLoader,
     this.onHubChanged,
   });
@@ -2537,8 +2695,10 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            const GeoLockHeader(compact: true),
-            const SizedBox(height: 20),
+            if (widget.showHeader) ...[
+              const GeoLockHeader(compact: true),
+              const SizedBox(height: 20),
+            ],
             Text('Your profile', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 12),
             DashboardErrorCard(
@@ -2553,8 +2713,10 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            const GeoLockHeader(compact: true),
-            const SizedBox(height: 20),
+            if (widget.showHeader) ...[
+              const GeoLockHeader(compact: true),
+              const SizedBox(height: 20),
+            ],
             Text('Your profile', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 12),
             const DashboardLoadingCard(height: 148),
@@ -2577,8 +2739,10 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
-          const GeoLockHeader(compact: true),
-          const SizedBox(height: 18),
+          if (widget.showHeader) ...[
+            const GeoLockHeader(compact: true),
+            const SizedBox(height: 18),
+          ],
           Text(
             'Your profile',
             style: theme.textTheme.headlineSmall?.copyWith(
@@ -3260,6 +3424,8 @@ class GeoLockHeader extends StatelessWidget {
       Expanded(
         child: Text(
           'GeoLock Hub',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontWeight: FontWeight.w800,
             color: _green,
@@ -3662,7 +3828,7 @@ class EmptyStateCard extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) => Card(
-    child: Padding(
+    child: SingleChildScrollView(
       padding: const EdgeInsets.all(22),
       child: Column(
         children: [

@@ -93,8 +93,9 @@ class ClaimCoordinationRepository {
   Future<Map<String, dynamic>> send(
     String subject,
     String name,
-    Map<String, dynamic> params,
-  ) async {
+    Map<String, dynamic> params, {
+    String? freshRequestId,
+  }) async {
     if (!_operations.contains(name) ||
         (params['p_claim'] != subject && params['p_route'] != subject)) {
       throw StateError('Unsupported coordination operation.');
@@ -111,12 +112,16 @@ class ClaimCoordinationRepository {
       if (saved == null) {
         saved = {
           'name': name,
-          'params': {...params, 'p_request': const Uuid().v4()},
+          'params': {
+            ...params,
+            'p_request': freshRequestId ?? const Uuid().v4(),
+          },
         };
         if (!await prefs.setString(key, jsonEncode(saved))) {
           throw StateError('Unable to preserve request.');
         }
-      } else if (name != saved['name'] ||
+      } else if (freshRequestId != null ||
+          name != saved['name'] ||
           jsonEncode(params) !=
               jsonEncode(
                 Map<String, dynamic>.from(saved['params'])..remove('p_request'),
@@ -155,6 +160,49 @@ class ClaimCoordinationRepository {
     }
   }
 
+  /// Returns whether a saved request still blocks a new statement.
+  /// This recovery path only reads the case and receipt.
+  Future<bool> checkSavedSourceStatement(
+    String claim,
+    Map<String, dynamic> row, {
+    String? rejectedRequestId,
+  }) async {
+    final owner = identity();
+    if (owner == null || row['claim_id'] != claim) return true;
+    final key = _key(owner, claim);
+    if (!_flights.add(key)) return true;
+    try {
+      final saved = await pending(claim);
+      if (saved == null) return false;
+      if (saved['name'] != 'submit_claim_reconciliation_v2') return true;
+      final params = routingObject(saved['params']);
+      final round = params['p_expected_round'];
+      final request = params['p_request'];
+      if (round is! int || request is! String) return true;
+      // A recorded answer occupies the round even if another session sent it.
+      var settled = coordinationStatement(row, 'Source', round) != null;
+      if (!settled) {
+        final receipt = await _read('get_my_coordination_receipt', {
+          'p_request': request,
+        });
+        if (receipt['request_id'] != request) return true;
+        final result = receipt['result'];
+        settled =
+            (receipt['found'] == true &&
+                result is Map &&
+                result['claim_id'] == claim &&
+                result['outcome'] is String) ||
+            (receipt['found'] == false && request == rejectedRequestId);
+      }
+      if (!settled) return true;
+      final prefs = await SharedPreferences.getInstance();
+      if (identity() != owner) throw StateError('Account changed.');
+      return !await prefs.remove(key);
+    } finally {
+      _flights.remove(key);
+    }
+  }
+
   Future<Map<String, dynamic>> recover(String subject) async {
     final saved = await pending(subject);
     if (saved == null) throw StateError('No saved request.');
@@ -164,6 +212,22 @@ class ClaimCoordinationRepository {
       Map<String, dynamic>.from(saved['params'])..remove('p_request'),
     );
   }
+}
+
+bool? coordinationStatement(
+  Map<String, dynamic> row,
+  String participant,
+  int round,
+) {
+  for (final statement in routingRows(row['statements'])) {
+    final answer = statement['handover_confirmed'];
+    if (statement['round'] == round &&
+        statement['participant'] == participant &&
+        answer is bool) {
+      return answer;
+    }
+  }
+  return null;
 }
 
 String claimCoordinationMessage(Map<String, dynamic> row) {
@@ -802,7 +866,9 @@ class ReconciliationSummaryView extends StatelessWidget {
           ),
         if (!summary.resolved) ...[
           if (summary.viewerResponded != null)
-            Text('Your statement (this round): ${_responded(summary.viewerResponded)}'),
+            Text(
+              'Your statement (this round): ${_responded(summary.viewerResponded)}',
+            ),
           if (summary.counterpartResponded != null)
             Text(
               'Statement from the ${summary.counterpart} (this round): ${_responded(summary.counterpartResponded)}',
@@ -849,7 +915,10 @@ class ClaimReconciliationPage extends StatelessWidget {
         if (routeNotice != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(routeNotice!, key: const Key('reconciliation-route-notice')),
+            child: Text(
+              routeNotice!,
+              key: const Key('reconciliation-route-notice'),
+            ),
           ),
         ClaimCoordinationPanel(
           claimId: claimId,

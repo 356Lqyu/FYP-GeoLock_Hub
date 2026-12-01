@@ -469,15 +469,17 @@ class HubCapacityBar extends StatelessWidget {
         : HubColors.green;
     final free = (capacityKg - usedKg).clamp(0, capacityKg);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 8,
+          runSpacing: 4,
           children: [
             Text(
               '${(ratio * 100).round()}% used',
               style: TextStyle(fontWeight: FontWeight.w700, color: color),
             ),
-            const Spacer(),
             Text(
               '${hubKg(free)} free of ${hubKg(capacityKg)}',
               style: Theme.of(
