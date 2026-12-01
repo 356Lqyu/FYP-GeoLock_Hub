@@ -37,7 +37,11 @@ class _HubDropOffPageState extends State<HubDropOffPage>
   }
 
   void _onControllerChanged() {
-    if (hubNeedsReload(_c) && mounted) setState(() => _rows = _load());
+    if (hubNeedsReload(_c) && mounted) {
+      setState(() {
+        _rows = _load();
+      });
+    }
   }
 
   Future<List<HubDropOff>> _load() async {

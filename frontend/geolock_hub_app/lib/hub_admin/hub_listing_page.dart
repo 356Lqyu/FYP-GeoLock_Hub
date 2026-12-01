@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:uuid/uuid.dart';
+import '../routing/claim_coordination.dart';
+import '../routing/reconciliation_status.dart';
 import 'hub_admin_controller.dart';
 import 'hub_donation_detail_page.dart';
 import 'hub_service.dart';
@@ -267,111 +269,128 @@ class HubListingDetailPage extends StatefulWidget {
   State<HubListingDetailPage> createState() => _HubListingDetailPageState();
 }
 
+typedef _ListingData = ({
+  HubBatchListing? listing,
+  Map<String, dynamic> detail,
+  Map<String, dynamic>? coordination,
+  bool pending,
+});
+
 class _HubListingDetailPageState extends State<HubListingDetailPage> {
-  late Future<(HubBatchListing?, Map<String, dynamic>)> _data = _load();
+  static const _statementRpc = 'submit_claim_reconciliation_v2';
+  late final _coordination = ClaimCoordinationRepository.live();
+  late final _owner = _coordination.identity();
+  late final _hub = widget.controller.hubId;
+  late Future<_ListingData> _data = _load();
   bool _busy = false;
-  ({String claim, String request, String? owner, String hub})? _pendingHandover;
-  String? _answeredClaim;
 
-  String get _hubId => widget.controller.hubId;
+  bool get _isCurrent =>
+      mounted &&
+      _owner != null &&
+      _coordination.identity() == _owner &&
+      widget.controller.hubId == _hub;
 
-  Future<(HubBatchListing?, Map<String, dynamic>)> _load() async {
+  Future<Map<String, dynamic>> _readCase(HubBatchListing listing) async {
+    final row = await _coordination.read(listing.claimId!);
+    final statements = row['statements'];
+    if (listing.caseId == null ||
+        row['case_id'] != listing.caseId ||
+        row['evidence_round'] is! int ||
+        row['evidence_version'] is! int ||
+        statements is! List ||
+        statements.any(
+          (value) =>
+              value is! Map ||
+              value['round'] is! int ||
+              !const {'NGO', 'Source'}.contains(value['participant']) ||
+              value['handover_confirmed'] is! bool,
+        )) {
+      throw const FormatException('Invalid handover case association.');
+    }
+    return row;
+  }
+
+  Future<_ListingData> _load({String? rejectedRequestId}) async {
+    if (!_isCurrent) throw StateError('Hub account changed.');
     final results = await Future.wait([
-      HubService.listings(_hubId),
-      HubService.batchDetail(_hubId, widget.batchId),
+      HubService.listings(_hub),
+      HubService.batchDetail(_hub, widget.batchId),
     ]);
+    if (!_isCurrent) throw StateError('Hub account changed.');
     final listings = results[0] as List<HubBatchListing>;
-    final match = listings.where((l) => l.batchId == widget.batchId);
+    final listing = listings
+        .where((l) => l.batchId == widget.batchId)
+        .firstOrNull;
+    final claim = listing?.claimId;
+    Map<String, dynamic>? row;
+    var pending = false;
+    var recovered = false;
+    if (claim != null && listing != null && listing.caseStatus != null) {
+      try {
+        row = await _readCase(listing);
+        if (_isCurrent && await _coordination.pending(claim) != null) {
+          pending = true;
+          if (_isCurrent &&
+              !await _coordination.checkSavedSourceStatement(
+                claim,
+                row,
+                rejectedRequestId: rejectedRequestId,
+              )) {
+            // A receipt may have committed after the first case read.
+            row = await _readCase(listing);
+            pending = false;
+            recovered = rejectedRequestId == null;
+          }
+        }
+      } catch (_) {
+        // Keep the listing available and fail closed on statement actions.
+        row = null;
+      }
+    }
+    if (!_isCurrent) throw StateError('Hub account changed.');
+    if (recovered) widget.controller.dataChanged();
     return (
-      match.isEmpty ? null : match.first,
-      results[1] as Map<String, dynamic>,
+      listing: listing,
+      detail: results[1] as Map<String, dynamic>,
+      coordination: row,
+      pending: pending,
     );
   }
 
-  Future<bool> _refreshListing() async {
-    if (!mounted) return false;
-    final data = _load();
+  Future<_ListingData?> _refreshListing({String? rejectedRequestId}) async {
+    if (!_isCurrent) return null;
+    final data = _load(rejectedRequestId: rejectedRequestId);
     setState(() {
       _data = data;
     });
     try {
-      await data;
-      return true;
+      return await data;
     } catch (_) {
       // HubRefreshList renders the failed read and its retry action.
-      return false;
+      return null;
     }
   }
 
   Future<void> _refresh() async {
-    if (!_busy && _pendingHandover != null) {
-      setState(() => _busy = true);
-      try {
-        await _checkHandover();
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
-      return;
-    }
-    await _refreshListing();
+    if (!_busy) await _refreshListing();
   }
 
-  bool get _ownsHandover =>
-      mounted &&
-      _pendingHandover?.owner == HubService.currentUserId &&
-      _pendingHandover?.hub == _hubId;
-
-  Future<void> _handoverConfirmed() async {
-    if (!_ownsHandover) return;
-    setState(() {
-      _answeredClaim = _pendingHandover!.claim;
-      _pendingHandover = null;
-    });
-    widget.controller.dataChanged();
-    final refreshed = await _refreshListing();
-    if (!mounted) return;
-    hubToast(
-      context,
-      refreshed
-          ? 'Thank you. Your answer was saved.'
-          : 'Your answer was saved. The listing could not refresh.',
-    );
+  void _showHandoverMessage(String message) {
+    if (_isCurrent) hubToast(context, message);
   }
 
-  Future<void> _checkHandover([Object? submissionError]) async {
-    final pending = _pendingHandover;
-    if (pending == null || !_ownsHandover) return;
-    var saved = false;
-    try {
-      saved = await HubService.handoverSaved(pending.claim, pending.request);
-    } catch (_) {
-      // An unsuccessful read cannot establish the write outcome.
-    }
-    if (!mounted || !_ownsHandover) return;
-    if (saved) {
-      await _handoverConfirmed();
-      return;
-    }
-    if (submissionError is PostgrestException &&
-        const {
-          'P0001',
-          'P0002',
-          '42501',
-          '23505',
-        }.contains(submissionError.code)) {
-      setState(() => _pendingHandover = null);
-      hubToast(context, 'Not saved: ${hubErrorMessage(submissionError)}');
-    }
-  }
+  bool _canSubmit(Map<String, dynamic> row) =>
+      row['can_submit'] == true &&
+      const {'OPEN', 'MANUAL_REVIEW'}.contains(row['case_status']) &&
+      coordinationStatement(row, 'Source', row['evidence_round'] as int) ==
+          null;
 
-  Future<void> _answerHandover(HubBatchListing listing, bool collected) async {
-    if (_busy ||
-        _pendingHandover != null ||
-        _answeredClaim == listing.claimId) {
-      return;
-    }
-    final owner = HubService.currentUserId;
-    final hub = _hubId;
+  Future<void> _answerHandover(
+    HubBatchListing listing,
+    Map<String, dynamic> row,
+    bool collected,
+  ) async {
+    if (_busy || !_isCurrent || !_canSubmit(row)) return;
     setState(() => _busy = true);
     try {
       final ok = await hubConfirm(
@@ -380,38 +399,88 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
         message: collected
             ? 'Confirm that ${listing.ngoName ?? 'the NGO'} took all '
                   '${listing.donationCount} donations from the hub.'
-            : 'Confirm that the batch is still at the hub. The case will be resolved '
-                  'with the NGO\'s answer.',
+            : 'Confirm that the batch is still at the hub. '
+                  'The NGO submits a separate answer.',
         confirmLabel: collected ? 'Yes, collected' : 'Not collected',
         destructive: !collected,
       );
-      if (!ok ||
-          !mounted ||
-          HubService.currentUserId != owner ||
-          _hubId != hub) {
-        return;
-      }
+      if (!ok || !_isCurrent) return;
       final claim = listing.claimId!;
-      final request = const Uuid().v4();
-      setState(
-        () => _pendingHandover = (
-          claim: claim,
-          request: request,
-          owner: owner,
-          hub: hub,
-        ),
-      );
+      final Map<String, dynamic> fresh;
       try {
-        await HubService.confirmHandover(
-          claim,
-          collected: collected,
-          requestId: request,
+        fresh = await _readCase(listing);
+      } catch (_) {
+        await _refreshListing();
+        _showHandoverMessage(
+          'Could not verify handover status. No answer was sent.',
         );
-      } catch (error) {
-        await _checkHandover(error);
         return;
       }
-      await _handoverConfirmed();
+      if (!_isCurrent) return;
+      if (fresh['case_id'] != row['case_id'] ||
+          fresh['evidence_round'] != row['evidence_round'] ||
+          fresh['evidence_version'] != row['evidence_version'] ||
+          !_canSubmit(fresh)) {
+        await _refreshListing();
+        _showHandoverMessage('Handover status changed. Check the latest case.');
+        return;
+      }
+
+      final request = const Uuid().v4();
+      try {
+        await _coordination.send(claim, _statementRpc, {
+          'p_claim': claim,
+          'p_handover_confirmed': collected,
+          'p_expected_round': fresh['evidence_round'],
+          'p_expected_version': fresh['evidence_version'],
+        }, freshRequestId: request);
+      } catch (error) {
+        final duplicateStatement =
+            error is PostgrestException &&
+            error.code == '23505' &&
+            error.message.contains(
+              'claim_reconciliation_one_response_per_round',
+            );
+        final definiteRejection =
+            error is PostgrestException &&
+            const {'P0001', 'P0002', '42501', '23505'}.contains(error.code) &&
+            !duplicateStatement;
+        final updated = await _refreshListing(
+          rejectedRequestId: definiteRejection ? request : null,
+        );
+        if (!_isCurrent) return;
+        final confirmed = updated?.coordination;
+        final statementExists =
+            confirmed != null &&
+            coordinationStatement(
+                  confirmed,
+                  'Source',
+                  fresh['evidence_round'] as int,
+                ) !=
+                null;
+        if (statementExists) return;
+        if (definiteRejection &&
+            updated != null &&
+            confirmed != null &&
+            !updated.pending) {
+          _showHandoverMessage(
+            'The answer was rejected. Check the latest handover status.',
+          );
+        } else {
+          _showHandoverMessage(
+            'Answer not yet confirmed. Check the saved outcome before trying again.',
+          );
+        }
+        return;
+      }
+      if (!_isCurrent) return;
+      widget.controller.dataChanged();
+      final refreshed = await _refreshListing();
+      _showHandoverMessage(
+        refreshed?.coordination != null
+            ? 'Thank you. Your answer was saved.'
+            : 'Your answer was saved. The handover status could not refresh.',
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -420,28 +489,11 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Batch listing')),
-    bottomNavigationBar: _pendingHandover != null && !_busy
-        ? SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Row(
-                children: [
-                  const Expanded(child: Text('Answer not yet confirmed.')),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: _refresh,
-                    child: const Text('Check answer'),
-                  ),
-                ],
-              ),
-            ),
-          )
-        : null,
-    body: HubRefreshList<(HubBatchListing?, Map<String, dynamic>)>(
+    body: HubRefreshList<_ListingData>(
       future: _data,
       onRefresh: _refresh,
       builder: (context, data) {
-        final (listing, detail) = data;
+        final (:listing, :detail, :coordination, :pending) = data;
         final donations = (detail['donations'] as List? ?? const [])
             .whereType<Map>()
             .map((d) => Map<String, dynamic>.from(d))
@@ -485,8 +537,8 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
               style: const TextStyle(color: HubColors.muted),
             ),
             const SizedBox(height: 12),
-            if (listing.handoverCaseOpen && _answeredClaim != listing.claimId)
-              _handoverCard(listing),
+            if (listing.claimId != null && listing.caseStatus != null)
+              _handoverCard(listing, coordination, pending),
             HubCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -596,52 +648,116 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
     ),
   );
 
-  Widget _handoverCard(HubBatchListing listing) => HubCard(
-    color: const Color(0xfffff8e8),
-    borderColor: HubColors.amber.withValues(alpha: .5),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Row(
+  Widget _handoverCard(
+    HubBatchListing listing,
+    Map<String, dynamic>? row,
+    bool pending,
+  ) {
+    final summary = row == null
+        ? null
+        : reconciliationSummary(
+            row,
+            viewerRole: 'HUB_ADMIN',
+            sourceType: 'HUB_BATCH',
+          );
+    final round = row?['evidence_round'];
+    final answer = row != null && round is int
+        ? coordinationStatement(row, 'Source', round)
+        : null;
+    final canSubmit = row != null && !pending && _canSubmit(row);
+    if (!canSubmit) {
+      final title = summary?.resolved == true
+          ? summary!.status
+          : answer != null
+          ? 'Handover response submitted'
+          : pending
+          ? 'Answer not yet confirmed.'
+          : 'Handover status';
+      final message = switch ((row, summary)) {
+        (null, _) => 'Handover status is unavailable. Check the case again.',
+        (final data?, final status?) when status.resolved =>
+          claimCoordinationMessage(data),
+        (_, _) when pending =>
+          'Check the saved outcome. Your answer will not be resent.',
+        (final data?, final status?)
+            when status.counterpartResponded == false &&
+                answer != null &&
+                data['blocker'] == 'AWAITING_COUNTERPART' =>
+          "Waiting for the NGO's response.",
+        (final data?, _) when data['blocker'] == 'AWAITING_COUNTERPART' =>
+          'No response action is available for this round.',
+        (final data?, _) => claimCoordinationMessage(data),
+      };
+      return HubCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.help_outline, color: HubColors.amber),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Did the NGO collect this batch?',
-                style: TextStyle(fontWeight: FontWeight.w800),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+            if (answer != null && summary?.resolved != true)
+              Text(
+                answer
+                    ? 'Your answer: Yes, collected'
+                    : 'Your answer: Not collected',
               ),
-            ),
+            Text(message),
+            if (row == null || pending)
+              TextButton(
+                onPressed: _busy ? null : _refresh,
+                child: const Text('Check answer'),
+              ),
           ],
         ),
-        const SizedBox(height: 6),
-        const Text(
-          'The pickup was not confirmed before the claim expired. Your answer and the '
-          'NGO\'s answer decide what happens to the donations.',
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _busy || _pendingHandover != null
-                    ? null
-                    : () => _answerHandover(listing, false),
-                child: const Text('Not collected'),
+      );
+    }
+    return HubCard(
+      color: const Color(0xfffff8e8),
+      borderColor: HubColors.amber.withValues(alpha: .5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.help_outline, color: HubColors.amber),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Did the NGO collect this batch?',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton(
-                onPressed: _busy || _pendingHandover != null
-                    ? null
-                    : () => _answerHandover(listing, true),
-                child: const Text('Yes, collected'),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'The pickup was not confirmed before the claim expired. Your answer and the '
+            'NGO\'s answer decide what happens to the donations.',
+          ),
+          if (summary?.counterpartResponded == true)
+            const Text('The NGO has submitted a statement.'),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _answerHandover(listing, row, false),
+                  child: const Text('Not collected'),
+                ),
               ),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _answerHandover(listing, row, true),
+                  child: const Text('Yes, collected'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

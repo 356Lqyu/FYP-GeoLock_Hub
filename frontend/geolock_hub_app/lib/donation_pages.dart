@@ -110,12 +110,14 @@ void logDonationPhotoNetworkFailure({
 
 class EligibleListingsPage extends StatefulWidget {
   final int refreshSignal;
+  final Widget? notificationAction;
   final Future<Object?> Function()? listingsLoader;
   final Future<bool> Function()? routingLoader;
   final Widget Function(Map<String, dynamic>)? detailsBuilder;
   const EligibleListingsPage({
     super.key,
     this.refreshSignal = 0,
+    this.notificationAction,
     this.listingsLoader,
     this.routingLoader,
     this.detailsBuilder,
@@ -192,7 +194,7 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
 
   Widget _buildRolePage(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Eligible Listings'),
+      title: const Text('Eligible Listings', overflow: TextOverflow.ellipsis),
       actions: [
         IconButton(
           tooltip: 'Saved claim attempts',
@@ -206,6 +208,7 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
             if (mounted) _refresh();
           },
         ),
+        ?widget.notificationAction,
       ],
     ),
     body: Column(
@@ -422,6 +425,7 @@ class EligibleListingCard extends StatelessWidget {
 
 class MyClaimsPage extends StatefulWidget {
   final int refreshSignal;
+  final Widget? notificationAction;
   final Future<Object?> Function()? claimsLoader;
   final Future<Object?> Function(
     String operation,
@@ -445,6 +449,7 @@ class MyClaimsPage extends StatefulWidget {
   const MyClaimsPage({
     super.key,
     this.refreshSignal = 0,
+    this.notificationAction,
     this.claimsLoader,
     this.actionRunner,
     this.detailBuilder,
@@ -1556,7 +1561,10 @@ class _MyClaimsPageState extends State<MyClaimsPage>
     };
     final rows = byTab[_selectedTab]!;
     return Scaffold(
-      appBar: AppBar(title: const Text('My Claims')),
+      appBar: AppBar(
+        title: const Text('My Claims', overflow: TextOverflow.ellipsis),
+        actions: [?widget.notificationAction],
+      ),
       body: Column(
         children: [
           SingleChildScrollView(

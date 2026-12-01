@@ -28,10 +28,12 @@ class NgoRoutesPage extends StatefulWidget {
     this.repository,
     this.refreshSignal = 0,
     this.mapBuilder,
+    this.notificationAction,
   });
   final NgoRoutingRepository? repository;
   final int refreshSignal;
   final RoutingMapBuilder? mapBuilder;
+  final Widget? notificationAction;
   @override
   State<NgoRoutesPage> createState() => _NgoRoutesPageState();
 }
@@ -918,7 +920,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
 
   Widget _buildRolePage(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Pickup routes'),
+      title: const Text('Pickup routes', overflow: TextOverflow.ellipsis),
       actions: [
         if (!_showRouteStatus)
           IconButton(
@@ -944,6 +946,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           onPressed: busy ? null : reload,
           icon: const Icon(Icons.refresh),
         ),
+        ?widget.notificationAction,
       ],
     ),
     body: RefreshIndicator(

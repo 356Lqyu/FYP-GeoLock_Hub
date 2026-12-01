@@ -45,7 +45,9 @@ class _HubInventoryManagePageState extends State<HubInventoryManagePage>
     if (!mounted) return;
     if (category != null) setState(() => _category = category);
     if (hubNeedsReload(_c)) {
-      setState(() => _rows = HubService.inventory(_c.hubId));
+      setState(() {
+        _rows = HubService.inventory(_c.hubId);
+      });
     }
   }
 

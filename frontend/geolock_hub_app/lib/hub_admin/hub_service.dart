@@ -1113,37 +1113,6 @@ class HubService {
     ),
   ).map(HubActivity.fromRow).toList();
 
-  /// Hub admin's answer for an open handover case of a claimed batch.
-  static Future<void> confirmHandover(
-    String claimId, {
-    required bool collected,
-    required String requestId,
-  }) async {
-    await _db.rpc(
-      'submit_claim_reconciliation',
-      params: {
-        'p_claim': claimId,
-        'p_handover_confirmed': collected,
-        'p_request': requestId,
-      },
-    );
-  }
-
-  static Future<bool> handoverSaved(String claimId, String requestId) async {
-    final receipt = hubObject(
-      await _db.rpc(
-        'get_my_coordination_receipt',
-        params: {'p_request': requestId},
-      ),
-    );
-    final result = receipt['result'];
-    return receipt['found'] == true &&
-        receipt['request_id'] == requestId &&
-        result is Map &&
-        result['claim_id'] == claimId &&
-        result['outcome'] is String;
-  }
-
   static Future<String> signedPhotoUrl(String path) =>
       _db.storage.from(hubPhotoBucket).createSignedUrl(path, 900);
 

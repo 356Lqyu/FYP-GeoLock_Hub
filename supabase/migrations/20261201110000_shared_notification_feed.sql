@@ -1,0 +1,225 @@
+BEGIN;
+
+CREATE FUNCTION public.get_my_notification_feed(
+  p_role text,
+  p_hub uuid DEFAULT NULL,
+  p_limit integer DEFAULT 50,
+  p_before_at timestamptz DEFAULT NULL,
+  p_before_id text DEFAULT NULL
+) RETURNS TABLE(
+  event_id text, event_type text, occurred_at timestamptz,
+  title text, message text, target_type text, target_id uuid, needs_action boolean
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $function$
+DECLARE
+  actor uuid := auth.uid();
+BEGIN
+  IF actor IS NULL OR p_role IS NULL OR NOT EXISTS (
+    SELECT 1 FROM public.user_profiles u WHERE u.user_id = actor AND u.role = p_role
+  ) OR NOT (CASE p_role
+    WHEN 'DONOR' THEN p_hub IS NULL AND EXISTS (
+      SELECT 1 FROM public.donor_profiles d WHERE d.user_id = actor)
+    WHEN 'NGO' THEN p_hub IS NULL AND EXISTS (
+      SELECT 1 FROM public.ngo_profiles n WHERE n.user_id = actor AND n.active_flag)
+    WHEN 'HUB_ADMIN' THEN EXISTS (
+      SELECT 1 FROM public.community_hubs h WHERE h.hub_id = p_hub AND h.admin_user_id = actor)
+    ELSE false END)
+  THEN
+    RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'NOTIFICATION_SCOPE_FORBIDDEN';
+  END IF;
+  IF (p_before_at IS NULL) <> (p_before_id IS NULL)
+    OR (p_before_id IS NOT NULL AND (length(p_before_id) NOT BETWEEN 1 AND 160))
+    OR (p_before_at IS NOT NULL AND NOT isfinite(p_before_at))
+  THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'INVALID_NOTIFICATION_CURSOR';
+  END IF;
+
+  RETURN QUERY
+  WITH donations AS MATERIALIZED (
+    SELECT d.donation_id, d.created_at
+    FROM public.donations d
+    WHERE p_role = 'DONOR' AND d.donor_user_id = actor
+  ), reservations AS MATERIALIZED (
+    SELECT r.reservation_id, r.donation_id, r.hub_id, r.reserved_at,
+      row_number() OVER (PARTITION BY r.donation_id
+        ORDER BY r.reserved_at DESC, r.reservation_id DESC) = 1 AS latest
+    FROM donations d JOIN public.hub_reservations r USING (donation_id)
+  ), donor_listings AS (
+    SELECT l.listing_id, d.donation_id, NULL::timestamptz AS added_at
+    FROM donations d JOIN public.listings l ON l.donation_id = d.donation_id
+    WHERE l.source_type = 'DIRECT_DONATION'
+    UNION ALL
+    SELECT l.listing_id, d.donation_id, m.added_at
+    FROM donations d JOIN public.hub_batch_members m USING (donation_id)
+    JOIN public.hub_batches b ON b.batch_id = m.batch_id AND b.hub_id = m.hub_id
+    JOIN public.listings l ON l.batch_id = b.batch_id AND l.source_type = 'HUB_BATCH'
+    WHERE m.membership_status = 'ACTIVE' AND b.published_at IS NOT NULL
+  ), claims AS MATERIALIZED (
+    SELECT c.*, l.source_type, l.donation_id AS direct_donation, l.batch_id,
+      s.donation_id AS donor_target, source_actor.user_id AS counterpart,
+      s.target_type, s.target_id
+    FROM (
+      SELECT c0.claim_id, dl.donation_id, 'donation'::text AS target_type, dl.donation_id AS target_id
+      FROM donor_listings dl JOIN public.donation_claims c0 USING (listing_id)
+      WHERE dl.added_at IS NULL OR dl.added_at <= c0.claimed_at
+      UNION ALL
+      SELECT c0.claim_id, NULL::uuid,
+        CASE WHEN c0.claim_status <> 'ACTIVE' OR EXISTS (
+          SELECT 1 FROM public.claim_leases le WHERE le.claim_id = c0.claim_id
+          AND (le.lease_status = 'EXPIRED' OR
+            (le.lease_status = 'ACTIVE' AND le.expires_at > statement_timestamp()))
+        ) THEN 'claim' END, c0.claim_id
+      FROM public.donation_claims c0
+      WHERE p_role = 'NGO' AND c0.ngo_user_id = actor
+      UNION ALL
+      SELECT c0.claim_id, NULL::uuid, 'hubBatch', b.batch_id
+      FROM public.hub_batches b JOIN public.listings l0 USING (batch_id)
+      JOIN public.donation_claims c0 USING (listing_id)
+      WHERE p_role = 'HUB_ADMIN' AND b.hub_id = p_hub AND l0.source_type = 'HUB_BATCH'
+    ) s
+    JOIN public.donation_claims c USING (claim_id)
+    JOIN public.listings l ON l.listing_id = c.listing_id
+    LEFT JOIN public.donations d ON d.donation_id = l.donation_id
+    LEFT JOIN public.hub_batches b ON b.batch_id = l.batch_id
+    LEFT JOIN public.community_hubs h ON h.hub_id = b.hub_id
+    LEFT JOIN public.user_profiles source_actor ON
+      (l.source_type = 'DIRECT_DONATION' AND source_actor.user_id = d.donor_user_id AND source_actor.role = 'DONOR')
+      OR (l.source_type = 'HUB_BATCH' AND source_actor.user_id = h.admin_user_id AND source_actor.role = 'HUB_ADMIN')
+  ), cases AS MATERIALIZED (
+    SELECT rc.case_id, rc.opened_at, rc.resolved_at, rc.case_status,
+      rc.case_status = 'OPEN' AND rc.resolved_at IS NULL
+        AND rc.review_requested_by IS NULL AND NOT EXISTS (
+          SELECT 1 FROM public.claim_reconciliation_evidence e
+          WHERE e.case_id = rc.case_id AND e.evidence_round = rc.evidence_round
+            AND e.actor_user_id = actor
+        ) AS awaiting_statement,
+      CASE WHEN p_role = 'NGO' THEN c.counterpart ELSE ngo.user_id END AS counterpart,
+      CASE p_role WHEN 'NGO' THEN 'ngoReconciliation'
+        WHEN 'DONOR' THEN 'donorReconciliation' ELSE 'hubBatch' END AS dest,
+      c.target_id AS dest_id
+    FROM claims c JOIN public.claim_reconciliation_cases rc ON rc.claim_id = c.claim_id
+      AND rc.listing_id = c.listing_id AND rc.source_type = c.source_type
+      AND rc.donation_id IS NOT DISTINCT FROM c.direct_donation
+    LEFT JOIN public.user_profiles ngo ON ngo.user_id = c.ngo_user_id AND ngo.role = 'NGO'
+    WHERE p_role <> 'DONOR' OR c.source_type = 'DIRECT_DONATION'
+  ), owned_routes AS MATERIALIZED (
+    SELECT r.route_id, r.route_status, r.authorised_at, b.started_at, b.closed_at
+    FROM public.pickup_routes r JOIN routing_private.bindings b USING (route_id)
+    WHERE p_role = 'NGO' AND r.ngo_user_id = actor AND b.ngo_id = actor
+      AND r.authorised_at IS NOT NULL AND r.route_status IN
+        ('AUTHORISED','IN_PROGRESS','COMPLETED','CANCELLED','STALE','ABANDONED')
+  ), events AS (
+    SELECT 'submitted:' || d.donation_id AS id, 'DONATION_SUBMITTED' AS kind,
+      d.created_at AS at, 'Donation submitted' AS heading, 'Your donation was submitted.' AS body,
+      'donation' AS dest, d.donation_id AS dest_id, false AS action
+    FROM donations d
+    UNION ALL
+    SELECT 'booked:' || r.reservation_id, 'DROP_OFF_BOOKED', r.reserved_at,
+      'Hub drop-off booked', 'A drop-off was booked for your donation.',
+      CASE WHEN r.latest THEN 'dropOffPass' ELSE 'donation' END, r.donation_id, false
+    FROM reservations r
+    UNION ALL
+    SELECT 'received:' || h.receipt_id, 'DONATION_RECEIVED', h.received_at,
+      'Donation received at Hub', 'The Hub recorded receipt of your donation.',
+      CASE WHEN r.latest THEN 'dropOffPass' ELSE 'donation' END, r.donation_id, false
+    FROM reservations r JOIN public.hub_receipts h USING (reservation_id, donation_id, hub_id)
+    UNION ALL
+    SELECT x.prefix || c.claim_id || coalesce(':' || c.donor_target::text, ''), x.kind, x.at,
+      x.heading, x.body, c.target_type, c.target_id, false
+    FROM claims c
+    CROSS JOIN LATERAL (VALUES
+      ('claimed:', CASE p_role WHEN 'DONOR' THEN 'DONATION_CLAIMED' ELSE 'CLAIM_CONFIRMED' END,
+        c.claimed_at, CASE p_role WHEN 'DONOR' THEN 'Donation claimed' ELSE 'Claim confirmed' END,
+        CASE p_role WHEN 'DONOR' THEN 'An NGO claimed your donation.' ELSE 'Your pickup claim was confirmed.' END),
+      ('collected:', CASE p_role WHEN 'DONOR' THEN 'DONATION_COLLECTED' ELSE 'PICKUP_COLLECTED' END,
+        CASE WHEN c.claim_status = 'COMPLETED' THEN c.closed_at END,
+        CASE p_role WHEN 'DONOR' THEN 'Donation collected' ELSE 'Pickup collected' END,
+        'Collection was confirmed.'),
+      ('expired:', 'CLAIM_EXPIRED',
+        CASE WHEN c.claim_status = 'EXPIRED' OR
+          (c.claim_status = 'RELEASED' AND c.close_reason = 'EXPIRED_SAFE_RELEASE') THEN c.closed_at END,
+        'Claim expired', 'The pickup claim was closed because it expired.'),
+      ('released:', 'CLAIM_RELEASED',
+        CASE WHEN c.claim_status = 'RELEASED' AND c.close_reason IS DISTINCT FROM 'EXPIRED_SAFE_RELEASE'
+          THEN c.closed_at END, 'Claim released', 'The pickup claim was released.')
+    ) x(prefix, kind, at, heading, body)
+    WHERE p_role IN ('DONOR', 'NGO') AND x.at IS NOT NULL
+    UNION ALL
+    SELECT 'pickup-started:' || c.claim_id, 'PICKUP_STARTED', s.at, 'Pickup started',
+      'The start of your pickup was recorded.',
+      CASE WHEN managed.route_id IS NOT NULL THEN 'route' ELSE c.target_type END,
+      coalesce(managed.route_id, c.target_id), false
+    FROM claims c
+    LEFT JOIN LATERAL (
+      SELECT r.route_id, i.consumed_at
+      FROM public.pickup_tasks t JOIN routing_private.items i USING (task_id)
+      JOIN owned_routes r USING (route_id)
+      WHERE t.claim_id = c.claim_id AND t.listing_id = c.listing_id
+        AND t.ngo_user_id = actor AND i.consumed_at IS NOT NULL
+      ORDER BY i.consumed_at, r.route_id
+      LIMIT 1
+    ) managed ON true
+    CROSS JOIN LATERAL (
+      SELECT least(
+        (SELECT min(a.occurred_at) FROM public.audit_events a
+         WHERE a.entity_type = 'CLAIM' AND a.entity_id = c.claim_id
+           AND a.event_type = 'START_PICKUP' AND a.outcome = 'SUCCESS'),
+        managed.consumed_at
+      ) AS at
+    ) s
+    WHERE p_role = 'NGO' AND s.at IS NOT NULL
+    UNION ALL
+    SELECT x.prefix || r.route_id, x.kind, x.at, x.heading, x.body, 'route', r.route_id, false
+    FROM owned_routes r
+    CROSS JOIN LATERAL (VALUES
+      ('route-authorized:', 'ROUTE_AUTHORIZED', r.authorised_at, 'Route authorized', 'Your pickup route was authorized.'),
+      ('route-started:', 'ROUTE_STARTED', r.started_at, 'Route started', 'Your pickup route started.'),
+      ('route-closed:', CASE WHEN r.route_status = 'COMPLETED' THEN 'ROUTE_COMPLETED' ELSE 'ROUTE_CLOSED' END,
+        CASE WHEN r.route_status IN ('COMPLETED','CANCELLED','STALE','ABANDONED') THEN r.closed_at END,
+        CASE WHEN r.route_status = 'COMPLETED' THEN 'Route completed' ELSE 'Route closed' END,
+        'Your pickup route was closed.')
+    ) x(prefix, kind, at, heading, body)
+    WHERE x.at IS NOT NULL
+    UNION ALL
+    SELECT 'review:' || c.case_id, 'HANDOVER_REVIEW', c.opened_at, 'Handover review opened',
+      CASE WHEN c.awaiting_statement THEN 'Review the handover details.' ELSE 'A handover review was opened.' END,
+      c.dest, c.dest_id, c.awaiting_statement
+    FROM cases c WHERE p_role <> 'HUB_ADMIN'
+    UNION ALL
+    SELECT 'statement:' || c.case_id || ':' || e.evidence_round, 'HANDOVER_STATEMENT_RECEIVED', min(e.submitted_at),
+      'Handover statement received', 'The other party submitted a handover statement.', c.dest, c.dest_id, false
+    FROM cases c JOIN public.claim_reconciliation_evidence e ON e.case_id = c.case_id
+      AND e.actor_user_id = c.counterpart AND e.actor_user_id <> actor
+    WHERE e.submitted_at >= c.opened_at AND (c.resolved_at IS NULL OR e.submitted_at <= c.resolved_at)
+    GROUP BY c.case_id, e.evidence_round, c.dest, c.dest_id
+    UNION ALL
+    SELECT 'resolved:' || c.case_id, 'HANDOVER_RESOLVED', c.resolved_at,
+      'Handover review resolved', 'The handover review was resolved.', c.dest, c.dest_id, false
+    FROM cases c WHERE c.case_status IN ('RESOLVED_COLLECTED','RESOLVED_RELEASED')
+    UNION ALL
+    SELECT a.event_key, a.event_type, a.occurred_at, a.title, a.message,
+      CASE WHEN a.donation_id IS NOT NULL THEN 'hubDonation'
+        WHEN a.batch_id IS NOT NULL THEN 'hubBatch' END,
+      coalesce(a.donation_id, a.batch_id), a.needs_action
+    FROM unnest(CASE WHEN p_role = 'HUB_ADMIN' THEN ARRAY[p_hub] ELSE ARRAY[]::uuid[] END) hub(id)
+    CROSS JOIN LATERAL public.get_my_hub_activity(hub.id, 200) a
+  )
+  SELECT e.id, e.kind, e.at, e.heading, e.body, e.dest,
+    CASE WHEN e.dest IS NOT NULL THEN e.dest_id END, e.action
+  FROM events e
+  WHERE e.at IS NOT NULL AND e.at <= statement_timestamp()
+    AND (p_before_at IS NULL OR e.at < p_before_at
+      OR (e.at = p_before_at AND e.id COLLATE "C" > p_before_id COLLATE "C"))
+  ORDER BY e.at DESC, e.id COLLATE "C"
+  LIMIT greatest(1, least(coalesce(p_limit, 50), 100));
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.get_my_notification_feed(text, uuid, integer, timestamptz, text)
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_my_notification_feed(text, uuid, integer, timestamptz, text)
+  TO authenticated;
+
+COMMIT;
