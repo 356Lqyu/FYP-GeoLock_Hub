@@ -28,6 +28,11 @@ List<Map<String, dynamic>> routingRows(Object? value) {
 
 String routingError(Object error) {
   if (error is RoutingRequestFailure) {
+    if (error.contractDiagnostic?['validation_code'] ==
+        'INVALID_ROUTE_HORIZON') {
+      return 'The vehicle’s maximum route duration exceeds the planning horizon. '
+          'Update the vehicle in Fleet and check this attempt in Route Support.';
+    }
     return routingFailureMessage(error.code) ??
         (error.outcomeUnknown
             ? 'The route request outcome is not confirmed. Keep the saved request and check its outcome in troubleshooting.'
@@ -201,6 +206,12 @@ class NgoRoutingRepository {
       authorizationCapabilities;
   Future<Map<String, dynamic>>? _combinedFlight;
   static final Set<String> _archivingOwners = {};
+  static final Set<String> _planningOwners = {};
+  static final Set<String> _retiringPlanningOwners = {};
+  static final _planningUuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
   String? _combinedSignature;
   final Future<void> Function()? plannerReady;
   final Stream<void> identityChanges;
@@ -313,7 +324,7 @@ class NgoRoutingRepository {
       );
     }
     final legacy = await pendingPlanning();
-    if (legacy['status'] == 'pending') {
+    if (needsPlanningReconciliation(legacy)) {
       throw StateError(
         'Reconcile the earlier uncertain planning request first.',
       );
@@ -729,32 +740,194 @@ class NgoRoutingRepository {
     }
   }
 
-  Future<Map<String, dynamic>> readSavedPlanning() async {
+  Future<Map<String, dynamic>> readSavedPlanning({
+    required Map<String, dynamic> expected,
+  }) async {
     final owner = identity;
+    final reader = savedPlanner;
     final saved = await pendingPlanning();
-    if (owner == null ||
-        savedPlanner == null ||
-        saved['snapshot_id'] is! String ||
-        !{'candidate_ready', 'infeasible'}.contains(saved['status'])) {
+    final request = saved['request_id'];
+    final snapshot = saved['snapshot_id'];
+    if (owner == null || reader == null) {
+      throw StateError('The saved-result reader is unavailable.');
+    }
+    if (request is! String || !_planningUuid.hasMatch(request)) {
+      throw StateError('The saved planning request ID is missing or invalid.');
+    }
+    if (snapshot == null) {
+      throw StateError('No snapshot ID was confirmed for this saved request.');
+    }
+    if (snapshot is! String || !_planningUuid.hasMatch(snapshot)) {
+      throw StateError('The saved planning snapshot ID is invalid.');
+    }
+    if (!{
+      'pending',
+      'rejected',
+      'candidate_ready',
+      'infeasible',
+    }.contains(saved['status'])) {
+      throw StateError('The saved planning request has an unsupported status.');
+    }
+    if (identity != owner ||
+        request != expected['request_id'] ||
+        snapshot != expected['snapshot_id']) {
       throw StateError(
-        'No completed saved planning result is available. No new request was sent.',
+        'The saved planning request changed. Reopen Route Support.',
       );
     }
     final result = _owned(
-      await savedPlanner!({
-        'request_id': saved['request_id'],
-        'snapshot_id': saved['snapshot_id'],
-      }),
+      await reader({'request_id': request, 'snapshot_id': snapshot}),
       owner,
     );
+    final current = await pendingPlanning();
     if (identity != owner ||
-        result['snapshot_id'] != saved['snapshot_id'] ||
+        current['request_id'] != request ||
+        current['snapshot_id'] != snapshot ||
+        current['status'] != saved['status']) {
+      throw StateError(
+        'The saved planning request changed. Reopen Route Support.',
+      );
+    }
+    if (result['snapshot_id'] != snapshot ||
         result['kind'] != 'ADVISORY_CANDIDATE' ||
         result['dispatch_authority_issued'] != false ||
         result['saved_result_display_only'] != true) {
       throw const FormatException('Saved result identity was not confirmed.');
     }
     return result;
+  }
+
+  static bool needsPlanningReconciliation(Map<String, dynamic> planning) =>
+      planning.isNotEmpty &&
+      switch (planning['status']) {
+        'candidate_ready' || 'infeasible' => false,
+        'rejected' => planning['snapshot_id'] != null,
+        _ => true,
+      };
+
+  static bool canCheckHistoricalPlanning(Map<String, dynamic> planning) =>
+      {'pending', 'rejected'}.contains(planning['status']) &&
+      planning['request_id'] is String &&
+      _planningUuid.hasMatch(planning['request_id'] as String) &&
+      planning['snapshot_id'] is String &&
+      _planningUuid.hasMatch(planning['snapshot_id'] as String);
+
+  Future<Map<String, dynamic>> checkHistoricalPlanning({
+    required String owner,
+    required Map<String, dynamic> expected,
+  }) async {
+    final saved = await pendingPlanning();
+    if (identity != owner ||
+        !canCheckHistoricalPlanning(saved) ||
+        jsonEncode(saved) != jsonEncode(expected) ||
+        saved['candidate_id'] != null ||
+        saved['started_route_id'] != null) {
+      throw StateError('The saved planning request is unavailable or changed.');
+    }
+    final result = _owned(
+      await _call('get_my_historical_planning_recovery', {
+        'p_request': saved['request_id'],
+        'p_snapshot': saved['snapshot_id'],
+      }),
+      owner,
+    );
+    if (result['contract'] != 'geolock.historical-planning-recovery.v1' ||
+        result['ngo_id'] != owner ||
+        result['request_id'] != saved['request_id'] ||
+        result['snapshot_id'] != saved['snapshot_id'] ||
+        !{
+          'EXPIRED_NO_COMMIT',
+          'UNCONFIRMED',
+          'CANDIDATE_EXISTS',
+          'COMMITTED_ROUTE',
+        }.contains(result['outcome'])) {
+      throw const FormatException('Historical planning outcome did not match.');
+    }
+    if (result['outcome'] == 'EXPIRED_NO_COMMIT') {
+      final checked = DateTime.tryParse('${result['checked_at']}');
+      final deadline = DateTime.tryParse('${result['horizon_end']}');
+      if (checked == null ||
+          deadline == null ||
+          !checked.isUtc ||
+          !deadline.isUtc ||
+          checked.isBefore(deadline) ||
+          ![
+            result['candidate_ids'],
+            result['attested_candidate_ids'],
+            result['route_ids'],
+            result['receipt_request_ids'],
+          ].every((ids) => ids is List && ids.isEmpty)) {
+        throw const FormatException(
+          'Terminal planning evidence was incomplete.',
+        );
+      }
+    }
+    final current = await pendingPlanning();
+    if (identity != owner || jsonEncode(current) != jsonEncode(saved)) {
+      throw StateError('The saved planning request changed during the check.');
+    }
+    return result;
+  }
+
+  Future<void> retireHistoricalPlanning({
+    required String owner,
+    required Map<String, dynamic> expected,
+  }) async {
+    if (identity != owner ||
+        _planningOwners.contains(owner) ||
+        !_retiringPlanningOwners.add(owner)) {
+      throw StateError('The saved planning request is busy or unavailable.');
+    }
+    try {
+      final original = jsonEncode(expected);
+      final originalRequest = routingObject(jsonDecode(original));
+      final evidence = await checkHistoricalPlanning(
+        owner: owner,
+        expected: originalRequest,
+      );
+      if (evidence['outcome'] != 'EXPIRED_NO_COMMIT') {
+        throw StateError('The planning outcome could not be confirmed.');
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final activeKey = 'ngo_planning_request_$owner';
+      final historyKey =
+          'ngo_planning_history_${owner}_${originalRequest['request_id']}';
+      bool stillCurrent() =>
+          identity == owner &&
+          prefs.getString(activeKey) == original &&
+          prefs.getString('ngo_route_operation_$owner') == null;
+      final previous = prefs.getString(historyKey);
+      if (!stillCurrent() ||
+          (previous != null &&
+              jsonEncode(
+                    routingObject(jsonDecode(previous))['original_request'],
+                  ) !=
+                  original)) {
+        throw StateError('The saved request or its history changed.');
+      }
+      final archive =
+          previous ??
+          jsonEncode({
+            'original_request': originalRequest,
+            'terminal_response': evidence,
+          });
+      if (previous == null && !await prefs.setString(historyKey, archive)) {
+        await prefs.reload();
+        throw StateError('Could not save the request history.');
+      }
+      await prefs.reload();
+      if (!stillCurrent() ||
+          prefs.getString(historyKey) != archive ||
+          !await prefs.remove(activeKey)) {
+        await prefs.reload();
+        throw StateError(
+          'Could not retire the matching request. History retained.',
+        );
+      }
+    } finally {
+      _retiringPlanningOwners.remove(owner);
+    }
   }
 
   Future<void> checkPlannerConnection() async {
@@ -985,8 +1158,9 @@ class NgoRoutingRepository {
   Future<Map<String, dynamic>> plan(
     List<String> vehicles,
     String requestId,
-    String policyId,
-  ) async {
+    String policyId, {
+    bool requireNewRequest = false,
+  }) async {
     if (_planner == null) {
       throw StateError('Routing worker is not connected yet.');
     }
@@ -994,11 +1168,40 @@ class NgoRoutingRepository {
     if (owner == null || vehicles.isEmpty) {
       throw StateError('Select an eligible NGO vehicle.');
     }
+    if (_retiringPlanningOwners.contains(owner) ||
+        !_planningOwners.add(owner)) {
+      throw StateError('A planning request is already being checked or sent.');
+    }
+    try {
+      return await _plan(
+        owner,
+        vehicles,
+        requestId,
+        policyId,
+        requireNewRequest,
+      );
+    } finally {
+      _planningOwners.remove(owner);
+    }
+  }
+
+  Future<Map<String, dynamic>> _plan(
+    String owner,
+    List<String> vehicles,
+    String requestId,
+    String policyId,
+    bool requireNewRequest,
+  ) async {
     // Fail a broken ADB/phone connection BEFORE creating another DEV snapshot.
     // Health proves connectivity/project only, never NGO ownership or authority.
     if (plannerReady != null) await plannerReady!();
     final selected = vehicles.toSet().toList()..sort();
     var pending = await pendingPlanning();
+    if (requireNewRequest && pending.isNotEmpty) {
+      throw StateError(
+        'The saved planning request changed. Check Route Support.',
+      );
+    }
     if (pending.isNotEmpty &&
         (pending['policy_id'] != policyId ||
             jsonEncode(pending['vehicle_ids']) != jsonEncode(selected))) {
@@ -1030,20 +1233,21 @@ class NgoRoutingRepository {
           }),
           owner,
         );
-        if (snapshot['snapshot_id'] is! String) {
+        if (snapshot['snapshot_id'] is! String ||
+            (snapshot['snapshot_id'] as String).isEmpty) {
           throw const FormatException('Invalid snapshot identity.');
         }
         pending = {...pending, 'snapshot_id': snapshot['snapshot_id']};
         await _savePlanning(owner, pending);
       }
       phase = 'planner_http';
-      result = _owned(
-        await _planner({
-          'request_id': savedRequest,
-          'snapshot_id': pending['snapshot_id'],
-        }),
-        owner,
-      );
+      final response = await _planner!({
+        'request_id': savedRequest,
+        'snapshot_id': pending['snapshot_id'],
+      });
+      phase = 'validate_planning_response';
+      result = _owned(response, owner);
+      _validatePlanningResult(result, pending['snapshot_id']);
     } catch (error) {
       final failure = error is RoutingRequestFailure
           ? error
@@ -1053,10 +1257,14 @@ class NgoRoutingRepository {
                   : 'Planning result was not confirmed. Keep the saved request and snapshot IDs',
               code: error is PostgrestException
                   ? 'SNAPSHOT_REJECTED'
+                  : phase == 'validate_planning_response'
+                  ? 'PLANNER_RESPONSE_INVALID'
                   : 'PLANNING_OUTCOME_UNKNOWN',
               phase: phase,
               requestId: savedRequest,
-              snapshotId: pending['snapshot_id'] as String?,
+              snapshotId: pending['snapshot_id'] is String
+                  ? pending['snapshot_id'] as String
+                  : null,
               outcomeUnknown: error is! PostgrestException,
             );
       if (identity == owner) {
@@ -1064,14 +1272,34 @@ class NgoRoutingRepository {
           ...pending,
           'status': failure.outcomeUnknown ? 'pending' : 'rejected',
           'failure_code': failure.code,
+          'phase': failure.phase,
+          'failure_http_status': failure.httpStatus,
+          'failure_transport_reason': failure.transportReason,
+          'failure_diagnostic': ?failure.contractDiagnostic,
         });
+      }
+      if (phase == 'validate_planning_response' && error is FormatException) {
+        rethrow;
       }
       throw failure;
     }
     if (identity != owner) throw StateError('Account changed.');
+    await _savePlanning(owner, {
+      ...pending,
+      'status': result['outcome'] == 'INFEASIBLE'
+          ? 'infeasible'
+          : 'candidate_ready',
+    });
+    return result;
+  }
+
+  void _validatePlanningResult(
+    Map<String, dynamic> result,
+    Object? snapshotId,
+  ) {
     if (result['kind'] != 'ADVISORY_CANDIDATE' ||
         result['dispatch_authority_issued'] != false ||
-        result['snapshot_id'] != pending['snapshot_id']) {
+        result['snapshot_id'] != snapshotId) {
       throw const FormatException(
         'Planning output cannot grant dispatch authority.',
       );
@@ -1103,13 +1331,6 @@ class NgoRoutingRepository {
         routingRows(route['stops']);
       }
     }
-    await _savePlanning(owner, {
-      ...pending,
-      'status': result['outcome'] == 'INFEASIBLE'
-          ? 'infeasible'
-          : 'candidate_ready',
-    });
-    return result;
   }
 
   Future<Map<String, dynamic>> pendingPlanning() async {
@@ -1124,6 +1345,7 @@ class NgoRoutingRepository {
   Future<void> _savePlanning(String owner, Map<String, dynamic> value) async {
     final prefs = await SharedPreferences.getInstance();
     if (identity != owner ||
+        _retiringPlanningOwners.contains(owner) ||
         !await prefs.setString(
           'ngo_planning_request_$owner',
           jsonEncode(value),
@@ -1138,12 +1360,8 @@ class NgoRoutingRepository {
     final owner = identity;
     if (owner == null) throw StateError('Sign in as an NGO.');
     final pending = await pendingPlanning();
-    if (pending.isNotEmpty &&
-        !{
-          'rejected',
-          'candidate_ready',
-          'infeasible',
-        }.contains(pending['status'])) {
+    if (pending.isEmpty) return;
+    if (needsPlanningReconciliation(pending)) {
       throw StateError(
         'The previous outcome is unknown. Reconcile the saved request before discarding it.',
       );
@@ -1154,6 +1372,8 @@ class NgoRoutingRepository {
           'ngo_planning_history_${owner}_${pending['request_id']}',
           jsonEncode(pending),
         ) ||
+        identity != owner ||
+        prefs.getString('ngo_planning_request_$owner') != jsonEncode(pending) ||
         !await prefs.remove('ngo_planning_request_$owner')) {
       throw StateError('Cannot clear the finished planning context.');
     }
@@ -1185,16 +1405,21 @@ class NgoRoutingRepository {
       );
     }
     final previous = await pendingPlanning();
-    if (previous.isNotEmpty &&
-        {
-          'rejected',
-          'candidate_ready',
-          'infeasible',
-        }.contains(previous['status'])) {
+    if (needsPlanningReconciliation(previous)) {
+      throw StateError(
+        'Check the saved planning request in Route Support before generating another route.',
+      );
+    }
+    if (previous.isNotEmpty) {
       // Archives the finished advisory request locally; nothing is sent.
       await clearFinishedPlanning();
     }
-    final result = await plan(vehicles, requestId, policyId);
+    final result = await plan(
+      vehicles,
+      requestId,
+      policyId,
+      requireNewRequest: true,
+    );
     if (identity != owner) throw StateError('Account changed.');
     if (result['outcome'] == 'INFEASIBLE') return result;
     final candidate = result['candidate_id'];

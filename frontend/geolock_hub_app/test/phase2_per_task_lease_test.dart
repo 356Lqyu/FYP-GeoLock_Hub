@@ -231,12 +231,13 @@ void main() {
       await tester.tap(find.byKey(const Key('generate-route')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      expect(
-        tester
-            .widget<FilledButton>(find.byKey(const Key('start-generated-route')))
-            .onPressed,
-        isNull,
+      final start = find.byKey(const Key('start-generated-route'));
+      await tester.scrollUntilVisible(
+        start,
+        180,
+        scrollable: find.byType(Scrollable).first,
       );
+      expect(tester.widget<FilledButton>(start).onPressed, isNull);
       // Server-clock LEASE deadline: shown as a confirmed expired proposal.
       expect(find.text('Route proposal expired'), findsOneWidget);
       expect(

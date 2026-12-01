@@ -13,20 +13,71 @@ class RoutingRequestFailure extends StateError {
     this.snapshotId,
     this.httpStatus,
     this.transportReason,
+    this.contractDiagnostic,
     this.outcomeUnknown = false,
   });
   final String code, phase;
   final String? requestId, snapshotId;
   final int? httpStatus;
   final String? transportReason;
+  final Map<String, String>? contractDiagnostic;
   final bool outcomeUnknown;
   @override
   String toString() =>
       '$message (stage: $phase; code: $code'
       '${httpStatus == null ? '' : '; HTTP: $httpStatus'}'
       '${transportReason == null ? '' : '; transport: $transportReason'}'
+      '${contractDiagnostic == null ? '' : '; validation: ${contractDiagnostic!.values.join(' · ')}'}'
       '${requestId == null ? '' : '; request: $requestId'}'
       '${snapshotId == null ? '' : '; snapshot: $snapshotId'}).';
+}
+
+Map<String, String>? _readContractDiagnostic(Object? raw) {
+  if (raw is! Map || raw['category'] != 'ROUTING_CONTRACT') return null;
+  final stage = raw['validation_stage'];
+  final code = raw['validation_code'];
+  final field = raw['field'];
+  if (stage is! String ||
+      !const {
+        'prepare_planning_input',
+        'evaluate_plans',
+        'validate_solver_output',
+        'worker_contract',
+      }.contains(stage) ||
+      code is! String ||
+      !const {
+        'INVALID_ROUTE_HORIZON',
+        'INVALID_VEHICLE_CAPACITY',
+        'INVALID_VEHICLE_PRECISION',
+        'UNSUPPORTED_LEASE_ADMISSION',
+        'UNSUPPORTED_PICKUP_TIME_RULE',
+        'UNSEALED_OR_WRONG_MATRIX',
+        'OPERATIONAL_MATRIX_REQUIRED',
+        'INPUT_DIGEST_MISMATCH',
+        'INVALID_SOLVER_RESULT',
+        'INDEPENDENT_VALIDATION_FAILED',
+        'INVALID_SOLVER_AUTHORITY',
+        'UNCLASSIFIED_CONTRACT_ERROR',
+      }.contains(code)) {
+    return null;
+  }
+  return {
+    'category': 'ROUTING_CONTRACT',
+    'validation_stage': stage,
+    'validation_code': code,
+    if (field is String &&
+        const {
+          'vehicle.max_route_duration_min',
+          'vehicle.payload_capacity_kg',
+          'vehicle',
+          'policy.lease_admission',
+          'policy.pickup_time_rule',
+          'matrix',
+          'snapshot',
+          'plan',
+        }.contains(field))
+      'field': field,
+  };
 }
 
 /// Direct HTTPS worker transport. The user JWT stays in memory, never in URLs.
@@ -205,6 +256,7 @@ class RoutingWorkerClient {
       int? status,
       bool unknown = true,
       String? reason,
+      Map<String, String>? contractDiagnostic,
     }) => RoutingRequestFailure(
       readMessages[path] ?? message,
       code: code,
@@ -218,6 +270,7 @@ class RoutingWorkerClient {
       httpStatus: status,
       outcomeUnknown: readPhases.containsKey(path) ? false : unknown,
       transportReason: reason,
+      contractDiagnostic: contractDiagnostic,
     );
     late http.Response response;
     try {
@@ -241,10 +294,15 @@ class RoutingWorkerClient {
     }
     if (response.statusCode != 200) {
       String? code;
+      Map<String, String>? diagnostic;
       try {
         final value = jsonDecode(response.body);
         if (value is Map && value['error'] is Map) {
           code = value['error']['code'] as String?;
+          if (response.statusCode == 422 &&
+              code == 'ROUTING_INPUT_OR_OUTPUT_INVALID') {
+            diagnostic = _readContractDiagnostic(value['error']['diagnostic']);
+          }
         }
       } catch (_) {
         /* Do not display raw upstream pages or headers. */
@@ -281,6 +339,12 @@ class RoutingWorkerClient {
         'WORKER_NOT_ACTIVATED',
         'SNAPSHOT_STALE',
         'SNAPSHOT_STALE_OR_RESERVATION_CONFLICT',
+        'ROUTING_INPUT_OR_OUTPUT_INVALID',
+        'SEALED_BUNDLE_MISMATCH',
+        'SNAPSHOT_NOT_OWNED',
+        'REQUEST_SNAPSHOT_MISMATCH',
+        'CANDIDATE_PAYLOAD_MISMATCH',
+        'VALIDATOR_BINDING_MISMATCH',
         'NO_ELIGIBLE_VEHICLES',
         'NO_PICKUP_TASKS',
         'ROUTE_UNAVAILABLE',
@@ -291,11 +355,21 @@ class RoutingWorkerClient {
         'AUTHENTICATION_OR_PERMISSION_DENIED',
         'AUTHENTICATION_REQUIRED',
       };
+      final savedResultCode =
+          path == '/v1/planning-result' &&
+          const {
+            'SAVED_RESULT_NOT_OWNED',
+            'SAVED_RESULT_NOT_READY',
+            'INVALID_UUID',
+          }.contains(code);
+      final recognized = known.contains(code) || savedResultCode;
       throw failure(
         message,
-        known.contains(code) ? code! : 'PLANNER_HTTP_REJECTED',
+        recognized ? code! : 'PLANNER_HTTP_REJECTED',
         status: response.statusCode,
+        contractDiagnostic: diagnostic,
         unknown:
+            !recognized ||
             response.statusCode >= 500 ||
             response.statusCode == 429 ||
             code == 'JOB_IN_PROGRESS_RETRY_SAME_REQUEST',

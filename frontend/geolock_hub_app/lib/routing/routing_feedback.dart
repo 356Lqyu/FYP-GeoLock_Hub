@@ -11,6 +11,8 @@ String? routingFailureMessage(String? code) => switch (code) {
     'The protected routing request was rejected. Preserve it and review its outcome before trying again.',
   'VALIDATOR_REJECTED_CANDIDATE' =>
     'Independent validation rejected this route. It was not automatically authorized.',
+  'ROUTING_INPUT_OR_OUTPUT_INVALID' =>
+    'The planner rejected the route inputs or result. Review the original failure in Route Support.',
   'AUTHENTICATION_REQUIRED' || 'AUTHENTICATION_OR_PERMISSION_DENIED' =>
     'Your NGO session could not authorize this request. Sign in again without discarding the saved request.',
   'STALE_OR_EXPIRED_LEASE' || 'LEASE_EXPIRED' || 'LEASE_EXPIRES' =>

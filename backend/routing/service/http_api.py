@@ -22,9 +22,43 @@ from ..environment import active as active_environment
 from .validator_service import Validator, RemoteValidator
 
 
+_CONTRACT_FIELDS = {
+    'INVALID_ROUTE_HORIZON': 'vehicle.max_route_duration_min',
+    'INVALID_VEHICLE_CAPACITY': 'vehicle.payload_capacity_kg',
+    'INVALID_VEHICLE_PRECISION': 'vehicle',
+    'UNSUPPORTED_LEASE_ADMISSION': 'policy.lease_admission',
+    'UNSUPPORTED_PICKUP_TIME_RULE': 'policy.pickup_time_rule',
+    'UNSEALED_OR_WRONG_MATRIX': 'matrix',
+    'OPERATIONAL_MATRIX_REQUIRED': 'matrix',
+    'INPUT_DIGEST_MISMATCH': 'snapshot',
+    'INVALID_SOLVER_RESULT': 'plan',
+    'INDEPENDENT_VALIDATION_FAILED': 'plan',
+    'INVALID_SOLVER_AUTHORITY': 'plan',
+}
+_OUTPUT_CONSTRAINTS = {
+    'INVALID_SOLVER_RESULT', 'INDEPENDENT_VALIDATION_FAILED', 'INVALID_SOLVER_AUTHORITY',
+}
+
+
+def _public_contract_failure(error):
+    # Messages and raw paths can echo untrusted values. Emit only fixed labels.
+    stage = error.validation_stage
+    if stage == 'evaluate_plans' and error.code in _OUTPUT_CONSTRAINTS:
+        stage = 'validate_solver_output'
+    if stage not in ('prepare_planning_input', 'evaluate_plans', 'validate_solver_output'):
+        stage = 'worker_contract'
+    detail = dict(category='ROUTING_CONTRACT', validation_stage=stage,
+                  validation_code='UNCLASSIFIED_CONTRACT_ERROR')
+    field = _CONTRACT_FIELDS.get(error.code)
+    if field is not None:
+        detail.update(validation_code=error.code, field=field)
+    return detail
+
+
 def request_event(value):
     # Fixed stage/error labels and UUIDs only. Never log headers, payloads or DSNs.
-    safe={k:value[k] for k in ('stage','http_status','error_code','exception_type','role','rpc_phase') if k in value}
+    safe={k:value[k] for k in ('stage','http_status','error_code','exception_type','role','rpc_phase',
+                              'category','validation_stage','validation_code','field') if k in value}
     code=value.get('sqlstate')
     if isinstance(code,str) and len(code)==5 and code.isalnum():safe['sqlstate']=code
     for key in ('request_id','snapshot_id'):
@@ -214,9 +248,13 @@ def make_handler(app, *, origins=()):
             except WorkerError as e:
                 request_event(dict(correlation,stage='http_rejected',http_status=e.status,error_code=e.code))
                 self._send(e.status,{'error':{'code':e.code,'retryable':e.retryable},'dispatch_authority_issued':False})
-            except ContractError:
-                request_event(dict(correlation,stage='http_rejected',http_status=422,error_code='ROUTING_INPUT_OR_OUTPUT_INVALID'))
-                self._send(422,{'error':{'code':'ROUTING_INPUT_OR_OUTPUT_INVALID'},'dispatch_authority_issued':False})
+            except ContractError as error:
+                diagnostic = _public_contract_failure(error)
+                code = 'ROUTING_INPUT_OR_OUTPUT_INVALID'
+                request_event(dict(correlation, stage='http_rejected', http_status=422,
+                                   error_code=code, **diagnostic))
+                self._send(422, {'error': {'code': code, 'diagnostic': diagnostic},
+                                 'dispatch_authority_issued': False})
             except Exception as error:
                 request_event(dict(correlation,stage='http_failed',http_status=500,exception_type=type(error).__name__))
                 self._send(500,{'error':{'code':'WORKER_REQUEST_FAILED'},'dispatch_authority_issued':False})

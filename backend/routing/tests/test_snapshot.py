@@ -2,6 +2,7 @@
 from dataclasses import asdict, replace
 import copy
 import unittest
+from unittest.mock import patch
 import ortools
 
 from backend.routing.tests.generate_fixtures import build_mixed
@@ -49,6 +50,15 @@ def synthetic_bundle():
 
 class WorkerTests(unittest.TestCase):
     def setUp(self): self.bundle=synthetic_bundle()
+
+    def test_legacy_vehicle_over_horizon_fails_before_any_method(self):
+        self.bundle['snapshot']['body']['vehicles'][0]['max_route_duration_min'] = 30000
+        with patch('backend.routing.snapshot.evaluate') as evaluate:
+            with self.assertRaises(ContractError) as caught:
+                solve_bundle(self.bundle)
+        self.assertEqual(caught.exception.code, 'INVALID_ROUTE_HORIZON')
+        self.assertEqual(caught.exception.validation_stage, 'prepare_planning_input')
+        evaluate.assert_not_called()
 
     def test_three_methods_and_no_authority(self):
         comparison=solve_bundle(self.bundle)

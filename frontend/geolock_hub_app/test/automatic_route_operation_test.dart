@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/ngo_routing_repository.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
+import 'package:geolock_hub_app/ui/geolock_role_style.dart';
 import 'option_c_fake_backend.dart';
 
 Map<String, dynamic> receipt() => {
@@ -562,7 +563,8 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final b = Backend()
         ..startGate = Completer<void>()
-        ..loseStartResponse = true // the transaction commits, response lost
+        ..loseStartResponse =
+            true // the transaction commits, response lost
         ..failReceiptReads = 1; // and the immediate receipt read also fails
       await tester.pumpWidget(
         MaterialApp(
@@ -578,8 +580,14 @@ void main() {
 
       // 1. Generate Route: advisory only.
       final generate = find.byKey(const Key('generate-route'));
+      final heading = find.widgetWithText(GeoSectionTitle, 'Proposed route');
+      final pickupHeading = find.widgetWithText(
+        GeoSectionTitle,
+        'Your pickup routes',
+      );
       expect(find.text('Generate Route'), findsOneWidget);
       expect(find.text('Generate & Authorize Route'), findsNothing);
+      expect(heading, findsNothing);
       await tester.tap(generate);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
@@ -588,8 +596,27 @@ void main() {
       expect(b.calls, isNot(contains('authorize_my_routing_candidate')));
 
       // 2. Candidate card and server-clock deadline.
-      expect(find.byKey(const Key('generated-route-card')), findsOneWidget);
       final summary = find.byKey(const Key('generated-route-card'));
+      expect(summary, findsOneWidget);
+      expect(heading, findsOneWidget);
+      final headingText = find.descendant(
+        of: heading,
+        matching: find.text('Proposed route'),
+      );
+      final pickupHeadingText = find.descendant(
+        of: pickupHeading,
+        matching: find.text('Your pickup routes'),
+      );
+      expect(
+        tester.widget<Text>(headingText).style,
+        tester.widget<Text>(pickupHeadingText).style,
+      );
+      expect(
+        tester.getTopLeft(headingText).dx,
+        tester.getTopLeft(pickupHeadingText).dx,
+      );
+      expect(tester.getTopLeft(heading).dy, tester.getBottomLeft(generate).dy);
+      expect(tester.getBottomLeft(heading).dy, tester.getTopLeft(summary).dy);
       Finder summaryText(String value) =>
           find.descendant(of: summary, matching: find.text(value));
       expect(summaryText('Proposed'), findsOneWidget);
@@ -690,6 +717,11 @@ void main() {
         b.calls.where((c) => c == 'authorize_and_start_my_route'),
         hasLength(1),
       );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(pickupHeading, findsOneWidget);
+      expect(summary, findsNothing);
+      expect(heading, findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

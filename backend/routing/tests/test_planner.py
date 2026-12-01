@@ -5,10 +5,11 @@ from unittest.mock import patch
 
 from backend.routing.contract import ContractError
 from backend.routing.tests.generate_fixtures import build_mixed
-from backend.routing.planner.methods import proposed, OPERATIONAL_METHODS
+from backend.routing.planner.methods import METHODS, proposed, OPERATIONAL_METHODS
 from backend.routing.road_network.matrix import freeze_graph, build_matrix
 from backend.routing.planner.planning import prepare_input, evaluate
 from backend.routing.road_network.matrix import FrozenGraph
+from backend.routing.validator.validation import validate_plan
 
 
 def graph(complete=True,edges=None):
@@ -71,6 +72,21 @@ class MatrixTests(unittest.TestCase):
 
 
 class OrchestrationTests(unittest.TestCase):
+    def test_four_methods_distinguish_feasible_routes_from_valid_infeasibility(self):
+        valid = prepare_input(build_mixed()).snapshot
+        no_vehicles = prepare_input(build_mixed(), fleet_rows=[]).snapshot
+        self.assertEqual(set(METHODS), {'fcfs', 'nearest_neighbour', 'distance_only', 'proposed'})
+        for name, solve in METHODS.items():
+            with self.subTest(method=name):
+                feasible = solve(valid)
+                infeasible = solve(no_vehicles)
+                self.assertEqual(feasible.method, name)
+                self.assertTrue(feasible.feasible and feasible.routes)
+                self.assertTrue(validate_plan(valid, feasible).valid)
+                self.assertTrue(validate_plan(no_vehicles, infeasible).valid)
+                self.assertFalse(infeasible.feasible)
+                self.assertFalse(infeasible.routes)
+
     def test_complete_synthetic_graph_projection_comparison_pipeline(self):
         from experiments.routing_research.phase_c2_demo import demonstration
         result=demonstration()

@@ -382,12 +382,12 @@ void main() {
   );
 
   test(
-    'saved result display preserves IDs and never calls planning or database writes',
+    'pending saved result display preserves IDs and never calls planning or database writes',
     () async {
       final saved = {
-        'request_id': 'original-request',
-        'snapshot_id': 'snapshot',
-        'status': 'candidate_ready',
+        'request_id': '00000000-0000-4000-8000-000000000001',
+        'snapshot_id': '00000000-0000-4000-8000-000000000002',
+        'status': 'pending',
         'vehicle_ids': ['v1'],
         'policy_id': 'policy',
       };
@@ -402,47 +402,106 @@ void main() {
         savedPlanner: (body) async {
           reads++;
           expect(body, {
-            'request_id': 'original-request',
-            'snapshot_id': 'snapshot',
+            'request_id': saved['request_id'],
+            'snapshot_id': saved['snapshot_id'],
           });
-          return {...candidate(), 'saved_result_display_only': true};
+          return {
+            ...candidate(),
+            'snapshot_id': saved['snapshot_id'],
+            'saved_result_display_only': true,
+          };
         },
       );
-      final result = await repo.readSavedPlanning();
+      final result = await repo.readSavedPlanning(expected: saved);
       expect(result['candidate_id'], 'candidate');
       expect(reads, 1);
+      await expectLater(repo.clearFinishedPlanning(), throwsStateError);
       expect(await repo.pendingPlanning(), saved);
     },
   );
 
+  test('invalid request IDs never contact the saved-result reader', () async {
+    SharedPreferences.setMockInitialValues({
+      'ngo_planning_request_ngo': jsonEncode({
+        'request_id': 'original-request',
+        'snapshot_id': 'snapshot',
+        'status': 'pending',
+      }),
+    });
+    var calls = 0;
+    final repo = NgoRoutingRepository(
+      identity: () => 'ngo',
+      rpc: (_, _) async {
+        calls++;
+        return {};
+      },
+      savedPlanner: (_) async {
+        calls++;
+        return {};
+      },
+      planner: (_) async {
+        calls++;
+        return {};
+      },
+    );
+    await expectLater(
+      repo.readSavedPlanning(
+        expected: {'request_id': 'original-request', 'snapshot_id': 'snapshot'},
+      ),
+      throwsStateError,
+    );
+    expect(calls, 0);
+  });
+
   test(
-    'uncertain request is never turned into a new or saved-result request',
+    'changed request and mismatched results keep the pending guard',
     () async {
+      const saved = {
+        'request_id': '00000000-0000-4000-8000-000000000001',
+        'snapshot_id': '00000000-0000-4000-8000-000000000002',
+        'status': 'pending',
+      };
+      const otherId = '00000000-0000-4000-8000-000000000003';
       SharedPreferences.setMockInitialValues({
-        'ngo_planning_request_ngo': jsonEncode({
-          'request_id': 'original-request',
-          'snapshot_id': 'snapshot',
-          'status': 'pending',
-        }),
+        'ngo_planning_request_ngo': jsonEncode(saved),
       });
-      var calls = 0;
+      var reads = 0;
       final repo = NgoRoutingRepository(
         identity: () => 'ngo',
-        rpc: (_, _) async {
-          calls++;
-          return {};
-        },
+        rpc: (_, _) async => fail('Unexpected database operation'),
+        planner: (_) async => fail('Unexpected planning'),
         savedPlanner: (_) async {
-          calls++;
-          return {};
-        },
-        planner: (_) async {
-          calls++;
-          return {};
+          reads++;
+          return reads == 1
+              ? {
+                  ...candidate(),
+                  'snapshot_id': otherId,
+                  'saved_result_display_only': true,
+                }
+              : {
+                  'ngo_id': 'ngo',
+                  'snapshot_id': saved['snapshot_id'],
+                  'kind': 'DATABASE_AUTHORIZATION_RECEIPT',
+                  'authorization': {
+                    'route_ids': ['committed-route'],
+                  },
+                };
         },
       );
-      await expectLater(repo.readSavedPlanning(), throwsStateError);
-      expect(calls, 0);
+      await expectLater(
+        repo.readSavedPlanning(expected: {...saved, 'request_id': otherId}),
+        throwsStateError,
+      );
+      expect(reads, 0);
+      for (var read = 0; read < 2; read++) {
+        await expectLater(
+          repo.readSavedPlanning(expected: saved),
+          throwsFormatException,
+        );
+        await expectLater(repo.clearFinishedPlanning(), throwsStateError);
+        expect(await repo.pendingPlanning(), saved);
+      }
+      expect(reads, 2);
     },
   );
 }

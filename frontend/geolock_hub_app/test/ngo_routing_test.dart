@@ -252,11 +252,13 @@ void main() {
     await tester.tap(generate);
     await tester.pump();
     expect(find.text('Generating route…'), findsOneWidget);
+    expect(find.text('Proposed route'), findsNothing);
     expect(tester.widget<FilledButton>(generate).onPressed, isNull);
     await tester.pump();
     expect(plans, hasLength(1));
     pending.completeError(TimeoutException('synthetic timeout'));
     await tester.pumpAndSettle();
+    expect(find.text('Proposed route'), findsNothing);
 
     final feedback = find.byKey(const Key('routing-error'));
     expect(feedback.hitTestable(), findsOneWidget);
@@ -1159,9 +1161,11 @@ void main() {
   testWidgets('real engine-shaped comparison stays advisory with ordered stops', (
     tester,
   ) async {
+    const request = '00000000-0000-4000-8000-000000000001';
+    const snapshot = '00000000-0000-4000-8000-000000000002';
     final candidate = {
       'ngo_id': 'synthetic-ngo',
-      'snapshot_id': 'snapshot',
+      'snapshot_id': snapshot,
       'kind': 'ADVISORY_CANDIDATE',
       'dispatch_authority_issued': false,
       'methods': [
@@ -1204,8 +1208,11 @@ void main() {
       ],
     };
     SharedPreferences.setMockInitialValues({
-      'ngo_planning_request_synthetic-ngo':
-          '{"status":"candidate_ready","snapshot_id":"snapshot","request_id":"original"}',
+      'ngo_planning_request_synthetic-ngo': jsonEncode({
+        'status': 'pending',
+        'snapshot_id': snapshot,
+        'request_id': request,
+      }),
     });
     final repo = NgoRoutingRepository(
       identity: () => 'synthetic-ngo',
@@ -1260,6 +1267,7 @@ void main() {
     expect(find.text('Stop 1'), findsOneWidget);
     expect(find.text('Request database authorization'), findsNothing);
     expect(find.text('Choose departure time'), findsNothing);
+    expect((await repo.pendingPlanning())['status'], 'pending');
     await tester.pumpWidget(const SizedBox());
   });
 

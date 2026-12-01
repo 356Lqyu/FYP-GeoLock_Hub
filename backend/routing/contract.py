@@ -37,6 +37,7 @@ class ContractError(ValueError):
 
     def __init__(self, code: str, path: str, message: str):
         self.code, self.path = code, path
+        self.validation_stage = None
         super().__init__(f"{code} at {path}: {message}")
 
 

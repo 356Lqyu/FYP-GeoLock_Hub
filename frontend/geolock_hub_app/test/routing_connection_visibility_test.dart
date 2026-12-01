@@ -1,6 +1,9 @@
 // Offline widget regression: no live Supabase or planner calls.
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
 import 'package:geolock_hub_app/routing/ngo_routing_repository.dart';
@@ -9,6 +12,73 @@ import 'package:geolock_hub_app/routing/routing_worker_client.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final (code, status) in [
+    ('SAVED_RESULT_NOT_READY', 404),
+    ('SAVED_RESULT_NOT_OWNED', 404),
+    ('SNAPSHOT_STALE', 409),
+    ('UPSTREAM_OUTCOME_UNKNOWN_RETRY', 503),
+  ]) {
+    testWidgets('saved-result failure $code keeps the original request', (
+      tester,
+    ) async {
+      const planning = {
+        'request_id': '00000000-0000-4000-8000-000000000001',
+        'snapshot_id': '00000000-0000-4000-8000-000000000002',
+        'status': 'pending',
+      };
+      SharedPreferences.setMockInitialValues({
+        'ngo_planning_request_synthetic-ngo': jsonEncode(planning),
+      });
+      var reads = 0;
+      final worker = RoutingWorkerClient(
+        baseUrl: 'http://127.0.0.1:8787',
+        accessToken: () => 'synthetic-token',
+        client: MockClient((request) async {
+          reads++;
+          expect(request.method, 'POST');
+          expect(request.url.path, '/v1/planning-result');
+          expect(jsonDecode(request.body), {
+            'request_id': planning['request_id'],
+            'snapshot_id': planning['snapshot_id'],
+          });
+          return http.Response(
+            jsonEncode({
+              'error': {'code': code},
+            }),
+            status,
+          );
+        }),
+      );
+      final repo = NgoRoutingRepository(
+        identity: () => 'synthetic-ngo',
+        rpc: (_, _) async => fail('Unexpected database operation'),
+        planner: (_) async => fail('Unexpected planning'),
+        savedPlanner: worker.savedResult,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RoutingDiagnosticsPage(
+            repository: repo,
+            operation: const {},
+            planning: planning,
+          ),
+        ),
+      );
+      expect(reads, 0);
+      final button = find.text('View saved Proposed result (read only)');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      expect(find.textContaining('code: $code'), findsOneWidget);
+      expect(find.textContaining('HTTP: $status'), findsOneWidget);
+      expect(find.textContaining('Existing request retained.'), findsOneWidget);
+      expect(find.textContaining('Finish previous attempt'), findsNothing);
+      expect(await repo.pendingPlanning(), planning);
+      await expectLater(repo.clearFinishedPlanning(), throwsStateError);
+    });
+  }
 
   for (final pending in [false, true]) {
     for (final offline in [false, true]) {

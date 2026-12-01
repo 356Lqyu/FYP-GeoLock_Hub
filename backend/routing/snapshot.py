@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import copy
 import re
 
-from .contract import VERSION, VERSION_V2, PER_TASK_LEASE_ADMISSION
+from .contract import ContractError, VERSION, VERSION_V2, PER_TASK_LEASE_ADMISSION
 from .environment import active_project_ref
 from .planner.planning import prepare_input, evaluate
 from .road_network.matrix import digest, require
@@ -201,9 +201,14 @@ def prepare_bundle(bundle):
 
 
 def solve_bundle(bundle):
-    prepared = prepare_bundle(bundle)
-    comparison = evaluate(prepared, ExecutionConfig(**bundle['snapshot']['body']['policy']['execution']))
-    return comparison
+    stage = 'prepare_planning_input'
+    try:
+        prepared = prepare_bundle(bundle)
+        stage = 'evaluate_plans'
+        return evaluate(prepared, ExecutionConfig(**bundle['snapshot']['body']['policy']['execution']))
+    except ContractError as error:
+        error.validation_stage = stage
+        raise
 
 
 def decode_plan(value):

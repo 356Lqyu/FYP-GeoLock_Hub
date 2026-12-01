@@ -459,6 +459,20 @@ void main() {
         isNull,
       );
       expect(reviewedPolicyHorizon('unrecognized-policy'), isNull);
+      expect(
+        vehicleHorizonWarning({
+          'vehicle_label': 'Van',
+          'max_route_duration_min': 30000,
+        }, reviewedKlselHouseholdPolicyId),
+        contains('30000 min exceeds the approved policy horizon of 240 min'),
+      );
+      expect(
+        vehicleHorizonWarning({
+          'vehicle_label': 'Van',
+          'max_route_duration_min': 240,
+        }, reviewedKlselHouseholdPolicyId),
+        isNull,
+      );
     },
   );
 

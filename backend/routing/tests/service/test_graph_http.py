@@ -5,10 +5,12 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import json
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 
 from backend.routing.road_network.graph_cache import GraphCache
+from backend.routing.contract import ContractError
 from backend.routing.service.errors import WorkerError
 from backend.routing.service.http_api import Application,make_handler
 from backend.routing.tests.service.test_worker_flow import GID
@@ -63,7 +65,8 @@ class GraphTests(unittest.TestCase):
 
 class HttpTests(unittest.TestCase):
     def setUp(self):
-        self.server=ThreadingHTTPServer(('127.0.0.1',0),make_handler(Application(active=False)))
+        self.app=Application(active=False)
+        self.server=ThreadingHTTPServer(('127.0.0.1',0),make_handler(self.app))
         self.thread=Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
         self.base='http://127.0.0.1:'+str(self.server.server_port)
         self.addCleanup(self.stop)
@@ -82,6 +85,32 @@ class HttpTests(unittest.TestCase):
         result=json.load(caught.exception)
         self.assertEqual(result['error']['code'],'WORKER_NOT_ACTIVATED')
         self.assertFalse(result['dispatch_authority_issued'])
+
+    def test_contract_http_diagnostic_uses_fixed_fields_and_excludes_source_data(self):
+        error = ContractError('INVALID_ROUTE_HORIZON', 'private.source.path', 'Synthetic donor identity and coordinates')
+        error.validation_stage = 'prepare_planning_input'
+        request = urllib.request.Request(self.base + '/v1/plan', data=b'{}',
+                                         headers={'Content-Type': 'application/json',
+                                                  'Authorization': 'Bearer SYNTHETIC'})
+        with patch.object(self.app, 'dispatch', side_effect=error), \
+                patch('backend.routing.service.http_api.request_event') as events:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code, 422)
+        raw = caught.exception.read().decode()
+        expected = {
+            'category': 'ROUTING_CONTRACT', 'validation_stage': 'prepare_planning_input',
+            'validation_code': 'INVALID_ROUTE_HORIZON', 'field': 'vehicle.max_route_duration_min',
+        }
+        self.assertEqual(json.loads(raw)['error'], {
+            'code': 'ROUTING_INPUT_OR_OUTPUT_INVALID', 'diagnostic': expected,
+        })
+        event = events.call_args.args[0]
+        self.assertEqual(event['http_status'], 422)
+        self.assertEqual({key: event[key] for key in expected}, expected)
+        for private in (error.path, str(error), 'SYNTHETIC'):
+            self.assertNotIn(private, raw)
+            self.assertNotIn(private, repr(event))
 
 
 if __name__=='__main__':unittest.main()

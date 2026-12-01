@@ -729,7 +729,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
       error != null &&
       (fresh ||
           _routeOperation.isNotEmpty ||
-          _pendingPlanning['status'] == 'pending');
+          NgoRoutingRepository.needsPlanningReconciliation(_pendingPlanning));
 
   bool get _canUseStatusActions =>
       !busy && !loading && !_generating && !_starting;
@@ -743,7 +743,8 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   }.contains(_routeOperation['status']);
 
   bool get _pendingRouteRequest =>
-      _pendingPlanning['status'] == 'pending' || _pendingAuthorization;
+      NgoRoutingRepository.needsPlanningReconciliation(_pendingPlanning) ||
+      _pendingAuthorization;
 
   bool get _routeReadsFailed =>
       _overview == null ||
@@ -884,7 +885,9 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
 
   Widget _planningNotices() {
     final saved = _routeOperation.isNotEmpty;
-    final pending = _pendingPlanning['status'] == 'pending';
+    final pending = NgoRoutingRepository.needsPlanningReconciliation(
+      _pendingPlanning,
+    );
     final blocker = _generationBlocker;
     if (!_hasPlanningActionError &&
         !_generating &&
@@ -1053,7 +1056,10 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                   : 'Generate a new route',
             ),
           ),
-          if (_generated != null) _generatedRouteCard(context),
+          if (_generated != null) ...[
+            const GeoSectionTitle('Proposed route'),
+            _generatedRouteCard(context),
+          ],
           const SizedBox(height: 20),
           const GeoSectionTitle('Your pickup routes'),
           if (actionsEnabled &&
@@ -1109,7 +1115,7 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
       }
       return 'Review the saved routing request before starting another.';
     }
-    if (_pendingPlanning['status'] == 'pending') {
+    if (NgoRoutingRepository.needsPlanningReconciliation(_pendingPlanning)) {
       return 'A previous planning request is pending. Open Route Support to review it.';
     }
     if (!actionsEnabled) {

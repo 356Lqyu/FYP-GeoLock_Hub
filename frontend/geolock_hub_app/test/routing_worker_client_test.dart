@@ -404,7 +404,9 @@ void main() {
       isFalse,
     );
     expect(
-      RoutingWorkerClient.allowedUrl('https://rcgyuwiidqvrgbxswhqj.supabase.co'),
+      RoutingWorkerClient.allowedUrl(
+        'https://rcgyuwiidqvrgbxswhqj.supabase.co',
+      ),
       isTrue,
     );
   });
@@ -479,6 +481,55 @@ void main() {
       );
     }
   });
+  test(
+    'planning retains contract rejection codes and keeps opaque errors uncertain',
+    () async {
+      const diagnostic = {
+        'category': 'ROUTING_CONTRACT',
+        'validation_stage': 'prepare_planning_input',
+        'validation_code': 'INVALID_ROUTE_HORIZON',
+        'field': 'vehicle.max_route_duration_min',
+      };
+      for (final (given, code, unknown) in [
+        (
+          'ROUTING_INPUT_OR_OUTPUT_INVALID',
+          'ROUTING_INPUT_OR_OUTPUT_INVALID',
+          false,
+        ),
+        ('unexpected upstream text', 'PLANNER_HTTP_REJECTED', true),
+      ]) {
+        final client = RoutingWorkerClient(
+          baseUrl: 'https://synthetic-worker.example',
+          accessToken: () => 'synthetic-token',
+          client: MockClient(
+            (_) async => http.Response(
+              jsonEncode({
+                'error': {
+                  'code': given,
+                  'diagnostic': {...diagnostic, 'raw_input': 'private data'},
+                },
+              }),
+              422,
+            ),
+          ),
+        );
+        await expectLater(
+          client.plan({'request_id': 'r', 'snapshot_id': 's'}),
+          throwsA(
+            isA<RoutingRequestFailure>()
+                .having((e) => e.code, 'code', code)
+                .having((e) => e.httpStatus, 'HTTP status', 422)
+                .having((e) => e.outcomeUnknown, 'uncertainty', unknown)
+                .having(
+                  (e) => e.contractDiagnostic,
+                  'safe diagnostic',
+                  unknown ? isNull : diagnostic,
+                ),
+          ),
+        );
+      }
+    },
+  );
   test('unauthenticated call never makes an HTTP request', () async {
     final client = RoutingWorkerClient(
       baseUrl: 'https://synthetic-worker.example',
