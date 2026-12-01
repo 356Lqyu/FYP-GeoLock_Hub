@@ -1,7 +1,4 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import 'hub_admin_controller.dart';
 import 'hub_donation_detail_page.dart';
@@ -285,29 +282,6 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
     await _data;
   }
 
-  Future<void> _addPhoto() async {
-    final picked = await ImagePicker().pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 82,
-      maxWidth: 1800,
-    );
-    if (picked == null || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      await HubService.addBatchPhoto(widget.batchId, File(picked.path));
-      if (!mounted) return;
-      hubToast(context, 'Cover photo added. NGOs will see it on the listing.');
-      widget.controller.dataChanged();
-      await _refresh();
-    } catch (error) {
-      if (mounted) {
-        hubToast(context, 'Photo not added: ${hubErrorMessage(error)}');
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _answerHandover(HubBatchListing listing, bool collected) async {
     final ok = await hubConfirm(
       context,
@@ -362,15 +336,6 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
               ),
             ),
           ),
-          if (listing != null && listing.isOpen)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: _busy ? null : _addPhoto,
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: const Text('Add batch photo'),
-              ),
-            ),
           if (listing != null) ...[
             Row(
               children: [

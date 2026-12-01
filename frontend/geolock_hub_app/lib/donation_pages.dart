@@ -933,62 +933,6 @@ class _HubOperationsPageState extends State<HubOperationsPage> {
     }
   }
 
-  Future<void> _addBatchImage(Map<String, dynamic> batch) async {
-    final userId = _db.auth.currentUser?.id;
-    if (userId == null) return;
-    try {
-      final image = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 82,
-        maxWidth: 1800,
-      );
-      if (image == null || !mounted) return;
-      final ext = image.path.split('.').last.toLowerCase();
-      if (!const {'jpg', 'jpeg', 'png', 'webp'}.contains(ext) ||
-          await image.length() > 5 * 1024 * 1024) {
-        throw StateError('Choose a JPG, PNG or WebP image up to 5 MB.');
-      }
-      final mime = ext == 'png'
-          ? 'image/png'
-          : (ext == 'webp' ? 'image/webp' : 'image/jpeg');
-      final batchId = batch['batch_id'].toString();
-      final path = '$userId/batches/$batchId/${const Uuid().v4()}.$ext';
-      final storage = _db.storage.from('geolock-donation-images');
-      await storage.upload(
-        path,
-        File(image.path),
-        fileOptions: FileOptions(contentType: mime, upsert: false),
-      );
-      try {
-        await _db.rpc(
-          'add_hub_batch_image',
-          params: {
-            'p_batch': batchId,
-            'p_storage_path': path,
-            'p_content_type': mime,
-            'p_size_bytes': await image.length(),
-          },
-        );
-      } catch (_) {
-        try {
-          await storage.remove([path]);
-        } catch (_) {}
-        rethrow;
-      }
-      if (!mounted) return;
-      setState(() => _data = _load());
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Batch photo attached.')));
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(donationPhotoFailureMessage(error))),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -1157,17 +1101,6 @@ class _HubOperationsPageState extends State<HubOperationsPage> {
                       subtitle: Text(
                         '${friendlyWorkflowStatus(row['batch_status'])} · ${row['batch_donation_count']} donations · ${row['batch_weight_kg']} kg',
                       ),
-                      trailing: row['primary_image_path'] == null
-                          ? IconButton(
-                              tooltip: 'Add batch photo',
-                              onPressed: _busy
-                                  ? null
-                                  : () => _addBatchImage(row),
-                              icon: const Icon(
-                                Icons.add_photo_alternate_outlined,
-                              ),
-                            )
-                          : const Icon(Icons.photo_outlined),
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(

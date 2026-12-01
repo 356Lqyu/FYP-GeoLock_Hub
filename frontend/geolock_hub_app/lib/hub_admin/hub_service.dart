@@ -1128,46 +1128,6 @@ class HubService {
     );
   }
 
-  /// Uploads a cover photo for a published batch (JPG, PNG or WebP up to 5 MB).
-  static Future<void> addBatchPhoto(String batchId, File file) async {
-    final userId = currentUserId;
-    if (userId == null) throw StateError('Please sign in again.');
-    final ext = file.path.split('.').last.toLowerCase();
-    final size = await file.length();
-    if (!const {'jpg', 'jpeg', 'png', 'webp'}.contains(ext) ||
-        size > 5 * 1024 * 1024) {
-      throw StateError('Choose a JPG, PNG or WebP image up to 5 MB.');
-    }
-    final mime = switch (ext) {
-      'png' => 'image/png',
-      'webp' => 'image/webp',
-      _ => 'image/jpeg',
-    };
-    final path = '$userId/batches/$batchId/${const Uuid().v4()}.$ext';
-    final storage = _db.storage.from(hubPhotoBucket);
-    await storage.upload(
-      path,
-      file,
-      fileOptions: FileOptions(contentType: mime, upsert: false),
-    );
-    try {
-      await _db.rpc(
-        'add_hub_batch_image',
-        params: {
-          'p_batch': batchId,
-          'p_storage_path': path,
-          'p_content_type': mime,
-          'p_size_bytes': size,
-        },
-      );
-    } catch (_) {
-      try {
-        await storage.remove([path]);
-      } catch (_) {}
-      rethrow;
-    }
-  }
-
   static Future<String> signedPhotoUrl(String path) =>
       _db.storage.from(hubPhotoBucket).createSignedUrl(path, 900);
 
