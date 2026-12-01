@@ -114,6 +114,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Set up your NGO location'), findsOneWidget);
+      expect(
+        find.text(
+          'Choose your NGO operating location. We’ll validate it before '
+          'saving.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('PostgreSQL'), findsNothing);
       expect(find.text('Choose operating location'), findsOneWidget);
       expect(find.text('Validate and continue'), findsOneWidget);
       expect(find.text('Discover'), findsNothing);
@@ -172,10 +180,78 @@ void main() {
     await tester.pump(const Duration(milliseconds: 20));
     expect(find.text('Eligibility updating'), findsOneWidget);
     expect(
-      find.textContaining('Your location was validated and saved'),
+      find.text(
+        'Your location was saved. We’re updating listing eligibility now.',
+      ),
       findsOneWidget,
     );
+    expect(find.textContaining('directed road distances'), findsNothing);
+    expect(find.text('Check status'), findsOneWidget);
     expect(find.text('Discover'), findsNothing);
+  });
+
+  testWidgets('Check status shows Checking… and then the pending result', (
+    tester,
+  ) async {
+    // The first read is SessionRouter's own; the page's checks follow.
+    var reads = 0;
+    final replies = <Completer<String>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SessionRouter(
+          userId: 'ngo-account',
+          isUserCurrent: (id) => id == 'ngo-account',
+          roleLoader: (_) async => 'NGO',
+          profileLoader: (_) async => {
+            'role': 'NGO',
+            'ngo_location_setup_required': false,
+          },
+          eligibilityStatusLoader: (_) {
+            if (++reads == 1) return Future.value('PENDING');
+            final reply = Completer<String>();
+            replies.add(reply);
+            return reply.future;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('Eligibility updating'), findsOneWidget);
+    // The automatic first check is still running.
+    expect(replies, hasLength(1));
+    expect(find.text('Check status'), findsOneWidget);
+
+    // Tapping during the automatic check still gives immediate feedback.
+    await tester.tap(find.text('Check status'));
+    await tester.pump();
+    expect(find.text('Checking…'), findsOneWidget);
+    expect(find.text('Check status'), findsNothing);
+    expect(replies, hasLength(1));
+
+    replies.single.complete('PENDING');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Check status'), findsOneWidget);
+    expect(
+      find.text('Still updating. Please try again shortly.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Last checked '), findsOneWidget);
+
+    // A second tap starts a new check.
+    await tester.tap(find.text('Check status'));
+    await tester.pump();
+    expect(find.text('Checking…'), findsOneWidget);
+    expect(replies, hasLength(2));
+    replies.last.complete('PROCESSING');
+    await tester.pump();
+    await tester.pump();
+    expect(
+      find.text('Still updating. Please try again shortly.'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('eligibility refresh failure is not shown as location failure', (
@@ -198,10 +274,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(find.text('Eligibility update needs attention'), findsOneWidget);
-    expect(
-      find.textContaining('Your location was validated and saved'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Your location was saved'), findsOneWidget);
+    expect(find.text('Check status'), findsNothing);
     expect(find.text('Retry eligibility update'), findsOneWidget);
     expect(
       find.textContaining('location could not be validated'),

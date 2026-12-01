@@ -27,78 +27,79 @@ Map<String, dynamic> contextRow() => {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  testWidgets('NGO reconciliation separates the round and refreshes at 320 px', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(320, 790);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    var reads = 0;
-    final repo = ClaimCoordinationRepository(
-      identity: () => 'ngo',
-      rpc: (name, args) async {
-        expect(name, 'get_my_claim_coordination');
-        expect(args, {'p_claim': 'claim'});
-        final first = reads++ == 0;
-        return {
-          ...contextRow(),
-          'case_status': 'OPEN',
-          'evidence_round': first ? 1 : 2,
-          'can_submit': !first,
-          'can_resolve': false,
-          'can_request_review': false,
-          'blocker': 'AWAITING_COUNTERPART',
-          'statements': [
-            {'round': 1, 'participant': 'NGO', 'handover_confirmed': false},
-          ],
-        };
-      },
-    );
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(1.2)),
-          child: child!,
+  testWidgets(
+    'NGO reconciliation separates the round and refreshes at 320 px',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 790);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var reads = 0;
+      final repo = ClaimCoordinationRepository(
+        identity: () => 'ngo',
+        rpc: (name, args) async {
+          expect(name, 'get_my_claim_coordination');
+          expect(args, {'p_claim': 'claim'});
+          final first = reads++ == 0;
+          return {
+            ...contextRow(),
+            'case_status': 'OPEN',
+            'evidence_round': first ? 1 : 2,
+            'can_submit': !first,
+            'can_resolve': false,
+            'can_request_review': false,
+            'blocker': 'AWAITING_COUNTERPART',
+            'statements': [
+              {'round': 1, 'participant': 'NGO', 'handover_confirmed': false},
+            ],
+          };
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.2)),
+            child: child!,
+          ),
+          home: ClaimReconciliationPage(
+            claimId: 'claim',
+            viewerRole: 'NGO',
+            sourceType: 'DIRECT_DONATION',
+            repository: repo,
+          ),
         ),
-        home: ClaimReconciliationPage(
-          claimId: 'claim',
-          viewerRole: 'NGO',
-          sourceType: 'DIRECT_DONATION',
-          repository: repo,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Awaiting counterpart'), findsOneWidget);
-    expect(
-      find.text('Waiting for the donor to submit their statement.'),
-      findsOneWidget,
-    );
-    expect(find.text('Current round'), findsOneWidget);
-    expect(find.text('Your statement'), findsOneWidget);
-    expect(find.text('Donor statement'), findsOneWidget);
-    expect(find.text('Your latest submission'), findsOneWidget);
-    expect(find.text('No handover'), findsOneWidget);
-    expect(find.text('Round 1 · NGO: No handover'), findsNothing);
-    final refresh = find.widgetWithText(
-      OutlinedButton,
-      'Refresh reconciliation',
-    );
-    await tester.drag(find.byType(ListView), const Offset(0, -440));
-    await tester.pumpAndSettle();
-    expect(refresh.hitTestable(), findsOneWidget);
-    await tester.tap(refresh);
-    await tester.pumpAndSettle();
-    expect(reads, 2);
-    expect(find.text('Submit your handover statement.'), findsOneWidget);
-    expect(find.text('Not submitted'), findsNWidgets(2));
-    expect(find.widgetWithText(FilledButton, 'Handover'), findsOneWidget);
-    expect(find.text('No handover'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Awaiting counterpart'), findsOneWidget);
+      expect(
+        find.text('Waiting for the donor to submit their statement.'),
+        findsOneWidget,
+      );
+      expect(find.text('Current round'), findsOneWidget);
+      expect(find.text('Your statement'), findsOneWidget);
+      expect(find.text('Donor statement'), findsOneWidget);
+      expect(find.text('Your latest submission'), findsOneWidget);
+      expect(find.text('No handover'), findsOneWidget);
+      expect(find.text('Round 1 · NGO: No handover'), findsNothing);
+      final refresh = find.widgetWithText(
+        OutlinedButton,
+        'Refresh reconciliation',
+      );
+      await tester.drag(find.byType(ListView), const Offset(0, -440));
+      await tester.pumpAndSettle();
+      expect(refresh.hitTestable(), findsOneWidget);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+      expect(find.text('Submit your handover statement.'), findsOneWidget);
+      expect(find.text('Not submitted'), findsNWidgets(2));
+      expect(find.widgetWithText(FilledButton, 'Handover'), findsOneWidget);
+      expect(find.text('No handover'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final (handover, fails) in [
     (true, false),
@@ -320,40 +321,46 @@ void main() {
     );
   }
 
-  testWidgets('Donor details retain a custody warning when a response is allowed', (
-    tester,
-  ) async {
-    final repo = ClaimCoordinationRepository(
-      identity: () => 'donor',
-      rpc: (name, params) async {
-        expect(name, 'get_my_claim_coordination');
-        return {
-          ...contextRow(),
-          'blocker': 'UNRESOLVED_CUSTODY_OR_INCIDENT',
-          'can_submit': true,
-          'can_resolve': false,
-          'can_request_review': false,
-          'statements': <Map<String, dynamic>>[],
-        };
-      },
-    );
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ClaimReconciliationPage(
-          claimId: 'claim',
-          viewerRole: 'DONOR',
-          repository: repo,
+  testWidgets(
+    'Donor details retain a custody warning when a response is allowed',
+    (tester) async {
+      final repo = ClaimCoordinationRepository(
+        identity: () => 'donor',
+        rpc: (name, params) async {
+          expect(name, 'get_my_claim_coordination');
+          return {
+            ...contextRow(),
+            'blocker': 'UNRESOLVED_CUSTODY_OR_INCIDENT',
+            'can_submit': true,
+            'can_resolve': false,
+            'can_request_review': false,
+            'statements': <Map<String, dynamic>>[],
+          };
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ClaimReconciliationPage(
+            claimId: 'claim',
+            viewerRole: 'DONOR',
+            repository: repo,
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      find.text('A custody incident remains unresolved. No release or collection can be confirmed.'),
-      findsOneWidget,
-    );
-    expect(find.widgetWithText(OutlinedButton, 'Handover'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Resolve Matching Statements'), findsNothing);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'A custody incident remains unresolved. No release or collection can be confirmed.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(OutlinedButton, 'Handover'), findsOneWidget);
+      expect(
+        find.widgetWithText(FilledButton, 'Resolve Matching Statements'),
+        findsNothing,
+      );
+    },
+  );
 
   test(
     'disagreement, awaiting counterpart and terminal messages are distinct',
@@ -768,15 +775,27 @@ void main() {
   testWidgets(
     'ready no-collection closure does not also require a resume checkpoint',
     (tester) async {
+      final writes = <Map<String, dynamic>>[];
       final repo = NgoRoutingRepository(
         identity: () => 'synthetic-ngo',
         rpc: (name, params) async {
           if (name == 'get_my_claim_cards_v2') return [];
+          if (name == 'close_my_resolved_route') {
+            writes.add(params);
+            return {
+              'route_id': 'synthetic-route',
+              'route_status': 'ABANDONED',
+              'outcome': 'NO_COLLECTION',
+              'request_id': params['p_request'],
+            };
+          }
           expect(name, 'get_my_authorized_route');
           return {
             ...sample.fixture(start: false),
+            'route_status': writes.isEmpty ? 'IN_PROGRESS' : 'ABANDONED',
+            'authorization_confirmed': writes.isEmpty,
             'actual_started_at': '2026-11-04T00:00:00Z',
-            'can_close': true,
+            'can_close': writes.isEmpty,
             'closure_outcome': 'ABANDONED',
             'closure_kind': 'NO_COLLECTION',
             'vehicle_checkpoint_required': true,
@@ -784,12 +803,18 @@ void main() {
           };
         },
       );
-      tester.view.physicalSize = const Size(1200, 2800);
+      tester.view.physicalSize = const Size(320, 740);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(
         MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.3)),
+            child: child!,
+          ),
           home: NgoRouteDetailPage(
             routeId: 'synthetic-route',
             repository: repo,
@@ -798,12 +823,39 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final close = find.text(
-        'No goods collected — confirm vehicle return and close route',
+      final close = find.widgetWithText(
+        FilledButton,
+        'Confirm Return & Close Route',
       );
-      await tester.ensureVisible(close);
+      await tester.scrollUntilVisible(close, 220);
+      await tester.pumpAndSettle();
       expect(close, findsOneWidget);
+      expect(tester.widget<FilledButton>(close).onPressed, isNotNull);
       expect(find.text('Confirm vehicle at registered depot'), findsNothing);
+      await tester.pump(const Duration(seconds: 31));
+      await tester.scrollUntilVisible(close, 120);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(close).onPressed, isNull);
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.refresh));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(close, 220);
+      await tester.pumpAndSettle();
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(find.text('Close route and release vehicle?'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'back at its registered NGO depot and under NGO control',
+        ),
+        findsOneWidget,
+      );
+      expect(writes, isEmpty);
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(writes.single['p_route'], 'synthetic-route');
+      expect(writes.single['p_depot_return_confirmed'], isTrue);
+      expect(writes.single['p_request'], isA<String>());
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
   );

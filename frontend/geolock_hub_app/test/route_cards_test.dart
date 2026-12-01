@@ -1,7 +1,9 @@
 // Synthetic protected-read responses only; no DEV connection or writes.
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/route_card_view.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
@@ -11,6 +13,82 @@ import 'route_details_presentation_test.dart' as sample;
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('route empty state requires a fresh successful read', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final firstRead = Completer<Object?>();
+    final overview = {
+      'contract': 'geolock.ngo-routing.v1',
+      'ngo_id': 'synthetic-ngo',
+      'eligible_tasks': [],
+      'routes': [],
+      'policy_id': 'policy',
+      'authorization_enforced': true,
+    };
+    var reads = 0;
+    var failFleet = false;
+    final repo = NgoRoutingRepository(
+      identity: () => 'synthetic-ngo',
+      planner: (_) async => fail('No planning expected'),
+      rpc: (name, _) async => switch (name) {
+        'get_my_routing_overview' => switch (++reads) {
+          1 => await firstRead.future,
+          2 => throw StateError('Route list unavailable'),
+          _ => overview,
+        },
+        'list_my_vehicles' =>
+          failFleet
+              ? throw StateError('Vehicles unavailable')
+              : {'vehicles': []},
+        'get_my_claim_cards_v2' => [],
+        _ => fail('Unexpected RPC: $name'),
+      },
+    );
+    await tester.pumpWidget(MaterialApp(home: NgoRoutesPage(repository: repo)));
+    final empty = find.text('No pickup routes yet.');
+    expect(find.byKey(const Key('route-setup-loading')), findsOneWidget);
+    expect(empty, findsNothing);
+
+    firstRead.complete(overview);
+    await tester.pumpAndSettle();
+    expect(empty, findsOneWidget);
+    expect(
+      tester.getTopLeft(empty).dy,
+      greaterThan(tester.getBottomLeft(find.text('Your pickup routes')).dy),
+    );
+
+    await tester.pump(const Duration(seconds: 31));
+    expect(empty, findsNothing);
+    final banner = find.byKey(const Key('route-status-banner'));
+    final refresh = find.byKey(const Key('routes-refresh-notice'));
+    expect(banner, findsOneWidget);
+    expect(find.text('Route status needs refresh'), findsOneWidget);
+    expect(
+      find.text('Check the latest route status before taking action.'),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: banner, matching: refresh), findsOneWidget);
+    expect(
+      find.descendant(of: banner, matching: find.text('Route support')),
+      findsOneWidget,
+    );
+
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.text('Unable to load pickup routes.'), findsOneWidget);
+    expect(empty, findsNothing);
+
+    failFleet = true;
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(reads, 3);
+    expect(find.text('Unable to load pickup routes.'), findsOneWidget);
+    expect(empty, findsNothing);
+  });
 
   testWidgets(
     'pickup lifecycle refreshes detail and list after depot closure',
@@ -256,7 +334,10 @@ void main() {
             ),
           ),
         );
-        expect(find.textContaining('1 Jan 2027, 02:15 MYT'), findsOneWidget);
+        expect(
+          find.textContaining(mytTimestamp('2026-12-31T18:15:00Z')!),
+          findsOneWidget,
+        );
       }
     });
   }
@@ -379,14 +460,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('No eligible claimed pickup tasks'),
-        findsOneWidget,
+        find.text('No pickup routes yet.'),
+        existing ? findsNothing : findsOneWidget,
       );
       expect(
-        find.textContaining(
-          'Existing pickups are assigned to your route below',
+        find.text(
+          'No pickups available for a new route. Check your existing routes below.',
         ),
-        existing && !failed ? findsOneWidget : findsNothing,
+        findsOneWidget,
       );
       expect(
         find.text('Reserved'),

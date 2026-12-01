@@ -117,7 +117,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text(hubLocationHint), findsOneWidget);
-    expect(find.textContaining('No drivable road within 500 m'), findsOne);
+    // Pahang is outside the supported area of the approved road network.
+    expect(find.text(outsideServiceAreaMessage), findsOneWidget);
     final confirm = tester.widget<FilledButton>(
       find.widgetWithText(FilledButton, 'Confirm Location'),
     );

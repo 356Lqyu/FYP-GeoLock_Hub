@@ -16,6 +16,11 @@ Map<String, dynamic> stop(int n) => {
 Map<String, dynamic> candidate({
   String status = 'ATTESTED',
   String outcome = 'CANDIDATE_READY',
+  Map<String, Object?> cost = const {},
+  String coverage = 'PARTIAL',
+  String optimisation = 'FEASIBLE_UNPROVEN',
+  String unservedId = 't3',
+  String reason = 'CAPACITY_LIMIT',
 }) => {
   'kind': 'ADVISORY_CANDIDATE',
   'ngo_id': 'ngo',
@@ -35,20 +40,22 @@ Map<String, dynamic> candidate({
         'method': method,
         'validation': {
           'valid': true,
+          'feasible': true,
           'metrics': {
             'total_travel_km': 12,
             'total_route_minutes': 45,
             'served_pickup_task_count': 2,
+            if (method == 'proposed') ...cost,
           },
         },
         'plan': {
           'method': method,
-          'status': 'PARTIAL',
-          'optimization_status': 'FEASIBLE_UNPROVEN',
+          'status': coverage,
+          'optimization_status': optimisation,
           'dispatch_authority_issued': false,
-          'unserved_tasks': ['t3'],
+          'unserved_tasks': [if (coverage == 'PARTIAL') unservedId],
           'unserved_reasons': [
-            ['t3', 'CAPACITY_LIMIT'],
+            if (coverage == 'PARTIAL') [unservedId, reason],
           ],
           'routes': [
             for (var n = 1; n <= 2; n++)
@@ -105,7 +112,16 @@ void main() {
               child: ProposedRouteView(
                 candidate: candidate(),
                 fleet: const [],
-                tasks: tasks(),
+                tasks: [
+                  ...tasks().where((task) => task['task_id'] != 't1'),
+                  {
+                    'task_id': 't1',
+                    'title': 'Donation 1',
+                    'source_type': 'HUB_BATCH',
+                    'load_kg': 50,
+                    'listing_id': 'a172c340-1623-469e-8b62-11487c2db902',
+                  },
+                ],
                 descriptions: {
                   't1': {'pickup_address': 'Address 1'},
                   't2': {'pickup_address': 'Address 2'},
@@ -124,31 +140,53 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Proposed route'), findsOneWidget);
+      expect(find.text('Estimated Operating Cost'), findsNothing);
       for (final label in ['fcfs', 'nearest_neighbour', 'distance_only']) {
         expect(find.textContaining(label), findsNothing);
       }
       expect(find.text('Pilot vehicle 1'), findsOneWidget);
-      expect(find.text('Distance: 7.00 km'), findsOneWidget);
+      expect(find.text('7.00 km'), findsOneWidget);
+      expect(find.text('25.00 min'), findsOneWidget);
       expect(
-        find.textContaining('Estimated duration: 25.00 min'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining(
-          'Assigned load: 50.00 kg · 1 pickup tasks · 1 pickup locations',
+        find.descendant(
+          of: find.byKey(const ValueKey('proposed-stop-0-0')),
+          matching: find.text('50.00 kg'),
         ),
         findsOneWidget,
       );
       expect(find.text('Donation 1'), findsOneWidget);
-      expect(find.textContaining('Address 1'), findsOneWidget);
+      expect(find.text('Address 1'), findsOneWidget);
+      expect(find.text('Hub Collection'), findsOneWidget);
+      expect(find.text('LS-A172C340'), findsOneWidget);
+      expect(find.text('Stop 1'), findsNWidgets(2));
+      expect(find.text('Ready for review'), findsOneWidget);
+      expect(find.text('Partial coverage'), findsOneWidget);
+      expect(find.text('This proposal is not yet authorized.'), findsOneWidget);
+      expect(find.text('Feasible, optimality unconfirmed'), findsOneWidget);
+      expect(find.text('Optimal'), findsNothing);
       expect(
-        find.text('Route checks passed. This proposal is not yet authorized.'),
+        find.textContaining('Includes 2 of 3 admitted pickup tasks.'),
         findsOneWidget,
       );
-      expect(find.textContaining('ATTESTED'), findsNothing);
-      expect(find.text('Optimization: FEASIBLE_UNPROVEN'), findsOneWidget);
-      expect(find.text('Served pickup tasks: 2'), findsOneWidget);
-      expect(find.text('Donation 3: CAPACITY_LIMIT'), findsOneWidget);
+      expect(find.text('Unserved Pickups (1)'), findsOneWidget);
+      expect(find.text('Donation 3'), findsOneWidget);
+      expect(find.text('Ref. t3'), findsOneWidget);
+      expect(find.text('Vehicle capacity limit.'), findsOneWidget);
+      for (final status in [
+        'CANDIDATE_READY',
+        'PARTIAL',
+        'ATTESTED',
+        'FEASIBLE_UNPROVEN',
+      ]) {
+        expect(find.textContaining(status), findsNothing);
+      }
+      expect(find.byType(ProposedRouteMap), findsNothing);
+      expect(find.text('Map selected'), findsNothing);
+      final firstMap = find.byKey(const ValueKey('select-route-map-0'));
+      await tester.ensureVisible(firstMap);
+      await tester.tap(firstMap);
+      await tester.pumpAndSettle();
+      expect(find.text('Hide map'), findsOneWidget);
       expect(observed.map((m) => m.markerId.value).toSet(), {
         'depot',
         'pickup-1',
@@ -164,10 +202,7 @@ void main() {
             .title,
         '1. Donation 1',
       );
-      expect(
-        find.textContaining('Road geometry unavailable'),
-        findsNWidgets(2),
-      );
+      expect(find.text('Pickup and depot markers only.'), findsOneWidget);
       await tester.ensureVisible(
         find.byKey(const ValueKey('select-route-map-1')),
       );
@@ -178,9 +213,124 @@ void main() {
         const LatLng(3.02, 101.02),
       );
       expect(find.byType(ProposedRouteMap), findsOneWidget);
+      final secondMap = find.byKey(const ValueKey('select-route-map-1'));
+      await tester.ensureVisible(secondMap);
+      await tester.tap(secondMap);
+      await tester.pumpAndSettle();
+      expect(find.byType(ProposedRouteMap), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('coverage follows the plan, independently of optimality', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 750));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const reference = 'ed7f7221-1623-469e-8b62-11487c2db902';
+    Widget page(Map<String, dynamic> result) => MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: ProposedRouteView(
+            candidate: result,
+            fleet: const [],
+            tasks: tasks(),
+            mapBuilder: (_) => const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      page(
+        candidate(
+          optimisation: 'OPTIMAL',
+          unservedId: reference,
+          reason: 'PARTIAL',
+        ),
+      ),
+    );
+    expect(find.text('Optimal'), findsOneWidget);
+    expect(find.text('Partial coverage'), findsOneWidget);
+    expect(find.text('Full coverage'), findsNothing);
+    expect(find.text('Ref. ed7f7221…'), findsOneWidget);
+    expect(find.textContaining(reference), findsNothing);
+    expect(find.text('Not included in this proposal.'), findsOneWidget);
+    expect(find.text('Vehicle capacity limit.'), findsNothing);
+    final summary = find.byKey(const Key('proposal-summary'));
+    expect(
+      find.descendant(of: summary, matching: find.text('2')),
+      findsNWidgets(2),
+    );
+    expect(
+      find.descendant(of: summary, matching: find.text('1')),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(
+      page(candidate(coverage: 'COMPLETE', optimisation: 'OPTIMAL')),
+    );
+    expect(find.text('Full coverage'), findsOneWidget);
+    expect(
+      find.text('All admitted pickup tasks are included.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Unserved Pickups ('), findsNothing);
+    expect(
+      find.descendant(of: summary, matching: find.text('0')),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(
+      page(candidate(status: 'PENDING', coverage: 'COMPLETE')),
+    );
+    expect(find.text('Full coverage'), findsNothing);
+    expect(find.text('Route checks are unconfirmed.'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shows one MYR estimate for both proposed vehicles', (
+    tester,
+  ) async {
+    const metrics = {
+      'fixed_cost': 20,
+      'distance_cost': 15.126,
+      'total_cost': 35.126,
+    };
+    Widget page(Map<String, dynamic> result) => MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: ProposedRouteView(
+            candidate: result,
+            fleet: const [
+              {'vehicle_id': 'v1', 'fixed_cost_rm': 500},
+              {'vehicle_id': 'v2', 'fixed_cost_rm': 500},
+            ],
+            tasks: tasks(),
+            mapBuilder: (_) => const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    final heading = find.text('Estimated Operating Cost');
+    await tester.pumpWidget(page(candidate(cost: metrics)));
+    expect(heading, findsOneWidget);
+    expect(find.text('Across 2 vehicles'), findsOneWidget);
+    expect(find.text('RM 20.00'), findsOneWidget);
+    expect(find.text('RM 15.13'), findsOneWidget);
+    expect(find.text('RM 35.13'), findsOneWidget);
+    expect(
+      find.text('Based on configured vehicle rates. Actual expenses may vary.'),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(
+      page(candidate(cost: {...metrics, 'total_cost': null})),
+    );
+    expect(heading, findsNothing);
+    await tester.pumpWidget(page(candidate(status: 'PENDING', cost: metrics)));
+    expect(heading, findsNothing);
+  });
 
   testWidgets('mismatched display snapshot cannot provide map coordinates', (
     tester,
@@ -208,7 +358,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(maps, 0);
     expect(
-      find.text('Map coordinates unavailable for this saved response.'),
+      find.text('Map coordinates unavailable for this proposal.'),
       findsOneWidget,
     );
     await tester.pumpWidget(const SizedBox());

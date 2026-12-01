@@ -1,4 +1,3 @@
-import 'claim_pickup_photos_test.dart' show PhotoHttpClient;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:geolock_hub_app/claim_pickup_detail_reader.dart';
 import 'package:geolock_hub_app/donation_pages.dart';
 import 'package:geolock_hub_app/routing/claim_coordination.dart';
 import 'package:geolock_hub_app/routing/route_resolution_repository.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -314,16 +314,21 @@ void main() {
     },
   );
 
-  for (final coverState in ['allowed', 'denied', 'absent']) {
+  for (final source in ['DIRECT_DONATION', 'HUB_BATCH']) {
     testWidgets(
-      'collected history keeps the timeline when cover is $coverState',
+      'collected $source uses one card per recorded event and no cover',
       (tester) async {
-        final requestedPaths = <String>[];
+        await tester.binding.setSurfaceSize(const Size(320, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
         final reader = _FakeClaimDetailReader(
-          detail: {...releasedDetail(), 'claim_status': 'COMPLETED'},
-          cardFields: {
+          detail: {
+            ...releasedDetail(),
+            'claim_status': 'COMPLETED',
+            'source_type': source,
+          },
+          cardFields: const {
             'task_status': 'COLLECTED',
-            if (coverState != 'absent') 'primary_image_path': 'cover.jpg',
+            'primary_image_path': 'cover.jpg',
           },
           historyError: const PostgrestException(
             message: 'function missing',
@@ -331,53 +336,75 @@ void main() {
           ),
           audit: [
             {
+              'event_type': 'START_PICKUP',
+              'occurred_at': '2026-11-03T05:00:00Z',
+              'outcome': 'SUCCESS',
+            },
+            {
               'event_type': 'COMPLETE_PICKUP',
               'occurred_at': '2026-11-03T06:03:14Z',
               'outcome': 'SUCCESS',
             },
           ],
         );
-        debugNetworkImageHttpClientProvider = () => PhotoHttpClient();
-        try {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: ClaimPickupDetailPage(
-                claimId: 'claim-released',
-                reader: reader,
-                photoUrlResolver: (path) async {
-                  requestedPaths.add(path);
-                  if (coverState == 'denied') {
-                    throw StateError('Signing denied');
-                  }
-                  return 'https://example.invalid/collected-cover.jpg';
-                },
-              ),
+        final signed = <String>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(1.3)),
+              child: child!,
             ),
-          );
-          await tester.pumpAndSettle();
-        } finally {
-          debugNetworkImageHttpClientProvider = null;
-        }
+            home: ClaimPickupDetailPage(
+              claimId: 'claim-released',
+              reader: reader,
+              photoUrlResolver: (path) async {
+                signed.add(path);
+                return 'https://example.invalid/$path';
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.widgetWithText(Chip, 'Collected'), findsOneWidget);
-        expect(find.text('Handover completed'), findsOneWidget);
-        expect(find.text('Listing availability'), findsNothing);
-        expect(find.text('Claim Lease Status'), findsNothing);
-        expect(find.text('Test address'), findsNothing);
-        expect(find.text('3.1, 101.6'), findsNothing);
+        final heading = find.text('Claim and Pickup History');
         expect(
-          find.text('Historical details temporarily unavailable'),
+          find.ancestor(of: heading, matching: find.byType(Card)),
           findsNothing,
         );
+        final first = find.text('Pickup started');
+        final second = find.text('Handover completed');
         expect(
-          find.byKey(const Key('collected-claim-cover')),
-          coverState == 'allowed' ? findsOneWidget : findsNothing,
+          tester.getTopLeft(first).dy,
+          lessThan(tester.getTopLeft(second).dy),
         );
-        expect(requestedPaths, coverState == 'absent' ? [] : ['cover.jpg']);
+        for (final (event, time) in [
+          (first, '2026-11-03T05:00:00Z'),
+          (second, '2026-11-03T06:03:14Z'),
+        ]) {
+          final card = find.ancestor(of: event, matching: find.byType(Card));
+          expect(card, findsOneWidget);
+          expect(
+            find.descendant(
+              of: card,
+              matching: find.byIcon(Icons.check_circle),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: card, matching: find.text(mytTimestamp(time)!)),
+            findsOneWidget,
+          );
+        }
+        expect(find.byType(Image), findsNothing);
+        expect(signed, isEmpty);
+        expect(find.text('Test address'), findsNothing);
         expect(reader.calls, [
           'get_my_claim_cards_v2',
           'get_authorized_audit_events',
         ]);
-        await tester.pumpWidget(const SizedBox());
+        expect(tester.takeException(), isNull);
       },
     );
   }
@@ -622,7 +649,8 @@ void main() {
         constituents: [
           {
             'donation_id': 'donation-a',
-            'donation_description': 'Description must remain hidden in reconciliation.',
+            'donation_description':
+                'Description must remain hidden in reconciliation.',
           },
         ],
       );
@@ -652,9 +680,9 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: TextScaler.linear(1.2),
-            ),
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.2)),
             child: child!,
           ),
           home: ClaimPickupDetailPage(
@@ -681,7 +709,10 @@ void main() {
       // The link opens the existing v2 panel, which owns the statements.
       tester.view.physicalSize = const Size(1000, 2200);
       await tester.pumpAndSettle();
-      expect(find.text('Description must remain hidden in reconciliation.'), findsNothing);
+      expect(
+        find.text('Description must remain hidden in reconciliation.'),
+        findsNothing,
+      );
       final link = find.byKey(const Key('claim-detail-view-reconciliation'));
       await tester.ensureVisible(link);
       await tester.pumpAndSettle();
@@ -689,7 +720,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(coordinationReads, ['get_my_claim_coordination']);
       expect(find.widgetWithText(FilledButton, 'Handover'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, 'No Handover'), findsOneWidget);
+      expect(
+        find.widgetWithText(OutlinedButton, 'No Handover'),
+        findsOneWidget,
+      );
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -723,7 +757,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.2)),
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(1.2)),
           child: child!,
         ),
         home: ClaimPickupDetailPage(claimId: 'claim-released', reader: reader),
@@ -740,7 +776,9 @@ void main() {
     expect(find.text('Four unopened bags, ready for pickup.'), findsNothing);
     expect(find.text('Test address'), findsNothing);
     expect(
-      reader.calls.where((name) => name == 'get_claimed_listing_constituents_v2'),
+      reader.calls.where(
+        (name) => name == 'get_claimed_listing_constituents_v2',
+      ),
       hasLength(1),
     );
     expect(tester.takeException(), isNull);

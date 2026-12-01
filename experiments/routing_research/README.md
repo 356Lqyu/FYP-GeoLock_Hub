@@ -23,7 +23,7 @@ The diagnostic runs synthetic fixtures in fresh processes and writes only to the
 
 `summarize.py`, `finalize.py`, and `postgres_candidate_hashes.py` are retained Stage B.3 tools. The summary and finalisation workflows expect the original source paths and evidence layout. Use a restored historical checkout and the original inputs for that work, as described in the [Stage B.3 report](../../docs/stage8/stage-b3/REPORT.md). The PostgreSQL digest tool starts a disposable database and is outside the offline checks.
 
-The [published E4 snapshots](../../docs/research-preservation/e4/README.md) preserve the original diagnostic and demo paths. Current E4 uses the relocated benchmark adapter and the canonical optimiser and validator imports. For the operational Windows services, see the [routing guide](../../docs/LOCAL_ROUTING_WINDOWS.md).
+The [historical E4 snapshot](../../docs/research-preservation/e4/README.md) preserves the original diagnostic and demo paths. Current E4 uses the relocated benchmark adapter and the canonical optimiser and validator imports. For the operational Windows services, see the [routing guide](../../docs/LOCAL_ROUTING_WINDOWS.md).
 
 ## Versioned benchmark adapter
 
@@ -38,4 +38,4 @@ The [v3.2 benchmark package](benchmark_v32/README.md) contains the standalone v3
 & $python -B -m unittest discover -s experiments/routing_research/algorithms/tests -t .
 ```
 
-Run this research test suite alongside routing test discovery. The benchmark still requires the exact historical Phase A inputs checked by its source-preservation guard. Use the original checkout if that guard reports `PHASE_A_CHANGED`. The published E4 snapshots retain the original Phase B import paths.
+Run this research test suite alongside routing test discovery. The benchmark still requires the exact historical Phase A inputs checked by its source-preservation guard. Use the original checkout if that guard reports `PHASE_A_CHANGED`. The historical E4 snapshot retains the original Phase B import paths.

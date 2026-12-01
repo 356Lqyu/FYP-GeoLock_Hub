@@ -20,11 +20,15 @@ import 'routing/ngo_routing_repository.dart' show routingObject, routingRows;
 import 'location/location_picker_page.dart';
 import 'location/location_result.dart';
 import 'location/road_routing.dart';
+import 'location/saved_addresses.dart';
+import 'location/address_display.dart';
 import 'donation_collection_path.dart';
 import 'ui/donation_card_content.dart';
+import 'ui/pickup_type_badge.dart';
 import 'donation_photo_rules.dart';
 import 'donation_photo_errors.dart';
 import 'donation_status.dart';
+import 'donation_reference.dart';
 import 'hub_admin/hub_chooser_page.dart';
 import 'hub_admin/hub_dropoff_pass.dart';
 import 'hub_admin/hub_service.dart' as hub;
@@ -32,6 +36,7 @@ import 'status_timeline.dart';
 import 'donor_claim_history.dart';
 import 'claim_pickup_detail_reader.dart';
 import 'ui/geolock_role_style.dart';
+import 'ui/myt_timestamp.dart';
 
 final _db = Supabase.instance.client;
 
@@ -165,15 +170,20 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
   }
 
   Future<List<Map<String, dynamic>>> _load() async {
-    final response = widget.listingsLoader == null
-        ? await _db.rpc('discover_eligible_listing_cards_v2')
-        : await widget.listingsLoader!();
-    if (response is! List) {
-      throw const FormatException('Invalid listing response.');
+    try {
+      final response = widget.listingsLoader == null
+          ? await _db.rpc('discover_eligible_listing_cards_v2')
+          : await widget.listingsLoader!();
+      if (response is! List) {
+        throw const FormatException('Invalid listing response.');
+      }
+      return response
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+    } catch (error) {
+      logNgoReadFailure('Eligible listings', error);
+      rethrow;
     }
-    return response
-        .map((row) => Map<String, dynamic>.from(row as Map))
-        .toList();
   }
 
   @override
@@ -215,14 +225,14 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
   Widget _buildListings() => FutureBuilder<List<Map<String, dynamic>>>(
     future: _listings,
     builder: (context, snapshot) {
-      if (snapshot.hasError) {
-        return Center(
-          child: Text('Listing discovery unavailable: ${snapshot.error}'),
-        );
-      }
-      if (snapshot.connectionState != ConnectionState.done ||
-          !snapshot.hasData) {
+      if (snapshot.connectionState != ConnectionState.done) {
         return const Center(child: CircularProgressIndicator());
+      }
+      if (snapshot.hasError) {
+        return GeoLoadErrorState(
+          title: 'Unable to load listings',
+          onRetry: _refresh,
+        );
       }
       final rows = snapshot.data!;
       if (rows.isEmpty) {
@@ -298,38 +308,6 @@ String? _ngoListingRoadDistance(Object? distanceMeters) {
   return '${(meters / 1000).toStringAsFixed(1)} km by road';
 }
 
-class NgoCollectionPathBadge extends StatelessWidget {
-  final Map<String, dynamic> listing;
-  const NgoCollectionPathBadge({super.key, required this.listing});
-
-  @override
-  Widget build(BuildContext context) {
-    final label = collectionPathBadgeLabel(
-      listing['collection_path'],
-      listingSourceType: listing['source_type'],
-    );
-    if (label == null) return const SizedBox.shrink();
-    final isHub = label == 'Hub Collection';
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: isHub ? const Color(0xfffff5df) : const Color(0xffe4f2ed),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: isHub ? const Color(0xff795000) : const Color(0xff215b47),
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class NgoListingCardContent extends StatelessWidget {
   final Map<String, dynamic> listing;
   final String title;
@@ -354,7 +332,10 @@ class NgoListingCardContent extends StatelessWidget {
     return DonationCardContent(
       title: title,
       titleStyle: titleStyle,
-      badge: NgoCollectionPathBadge(listing: listing),
+      badge: PickupTypeBadge(
+        collectionPath: listing['collection_path'],
+        sourceType: listing['source_type'],
+      ),
       thumbnail: thumbnail,
       facts: {
         'Weight': '${listing['listing_weight_kg'] ?? '—'} kg',
@@ -365,6 +346,7 @@ class NgoListingCardContent extends StatelessWidget {
                   : 'Total quantity'):
               '$quantity',
         'Listing created': donationCardDate(listing['listing_created_at']),
+        'Reference': ?listingReference(listing),
       },
       trailing: showChevron ? const Icon(Icons.chevron_right) : null,
       footer: warning,
@@ -455,6 +437,11 @@ class MyClaimsPage extends StatefulWidget {
 
   /// Repository for the default reconciliation page (live when null).
   final ClaimCoordinationRepository? coordinationRepository;
+
+  /// Donation / hub-batch IDs of the NGO's own claims, for the short reference
+  /// shown on each card (display only). Defaults to `get_my_claim_references`
+  /// when the claims are read live; a failure only hides the references.
+  final Future<Object?> Function()? referencesLoader;
   const MyClaimsPage({
     super.key,
     this.refreshSignal = 0,
@@ -464,6 +451,7 @@ class MyClaimsPage extends StatefulWidget {
     this.routesBuilder,
     this.reconciliationBuilder,
     this.coordinationRepository,
+    this.referencesLoader,
   });
   @override
   State<MyClaimsPage> createState() => _MyClaimsPageState();
@@ -1238,8 +1226,18 @@ class _MyClaimsPageState extends State<MyClaimsPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _reader = ClaimCardsController(
-      load: () =>
-          widget.claimsLoader?.call() ?? _db.rpc('get_my_claim_cards_v2'),
+      load: () async {
+        final Object? cards;
+        try {
+          cards =
+              await (widget.claimsLoader?.call() ??
+                  _db.rpc('get_my_claim_cards_v2'));
+        } catch (error) {
+          logNgoReadFailure('My Claims', error);
+          rethrow;
+        }
+        return _withClaimReferences(cards);
+      },
       identity: () =>
           widget.claimsLoader != null ? 'injected' : _db.auth.currentUser?.id,
     )..addListener(_changed);
@@ -1254,6 +1252,28 @@ class _MyClaimsPageState extends State<MyClaimsPage>
 
   void _changed() {
     if (mounted) setState(() {});
+  }
+
+  /// Display only: the claim cards stay authoritative and unchanged when the
+  /// reference read is unavailable (for example before it is deployed).
+  Future<Object?> _withClaimReferences(Object? cards) async {
+    if (cards is! List || cards.any((row) => row is! Map)) return cards;
+    final loader =
+        widget.referencesLoader ??
+        (widget.claimsLoader == null
+            ? () => _db.rpc('get_my_claim_references')
+            : null);
+    if (loader == null) return cards;
+    try {
+      return mergeClaimReferences([
+        for (final row in cards) Map<String, dynamic>.from(row as Map),
+      ], await loader());
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('Claim references unavailable: ${error.runtimeType}');
+      }
+      return cards;
+    }
   }
 
   @override
@@ -1520,14 +1540,18 @@ class _MyClaimsPageState extends State<MyClaimsPage>
     const labels = {
       ClaimTab.active: 'Active',
       ClaimTab.reconciliation: 'Reconciliation',
-      ClaimTab.expired: 'Expired',
       ClaimTab.history: 'History',
       ClaimTab.all: 'All',
     };
     final byTab = {
-      for (final tab in ClaimTab.values)
+      for (final tab in labels.keys)
         tab: _reader.cards
-            .where((card) => tab == ClaimTab.all || card.tab == tab)
+            .where(
+              (card) =>
+                  tab == ClaimTab.all ||
+                  card.tab == tab ||
+                  (tab == ClaimTab.history && card.tab == ClaimTab.expired),
+            )
             .toList(),
     };
     final rows = byTab[_selectedTab]!;
@@ -1539,7 +1563,7 @@ class _MyClaimsPageState extends State<MyClaimsPage>
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final tab in ClaimTab.values)
+                for (final tab in labels.keys)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
@@ -1559,40 +1583,30 @@ class _MyClaimsPageState extends State<MyClaimsPage>
           ),
           if (_reader.loading) const LinearProgressIndicator(),
           Expanded(
-            child: RefreshIndicator(
-              onRefresh: _reader.refresh,
-              child: ListView(
-                key: PageStorageKey('claims-${_selectedTab.name}'),
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: [
-                  if (_reader.error != null)
-                    Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        children: [
-                          const Text(
-                            'Claim history unavailable. Check your connection and refresh. Actions are disabled.',
+            child: _reader.error != null
+                ? GeoLoadErrorState(
+                    title: 'Unable to load claims',
+                    onRetry: _reader.refresh,
+                  )
+                : RefreshIndicator(
+                    onRefresh: _reader.refresh,
+                    child: ListView(
+                      key: PageStorageKey('claims-${_selectedTab.name}'),
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      children: [
+                        if (!_reader.loading && rows.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              _reader.cards.isEmpty
+                                  ? 'No claims yet.'
+                                  : 'No ${_selectedTab.name} claims.',
+                            ),
                           ),
-                          TextButton(
-                            onPressed: _reader.refresh,
-                            child: const Text('Retry'),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (!_reader.loading && rows.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _reader.cards.isEmpty
-                            ? 'No claims yet.'
-                            : 'No ${_selectedTab.name} claims.',
-                      ),
+                        for (final card in rows) _card(card),
+                      ],
                     ),
-                  for (final card in rows) _card(card),
-                ],
-              ),
-            ),
+                  ),
           ),
         ],
       ),
@@ -1641,12 +1655,23 @@ class _MyClaimsPageState extends State<MyClaimsPage>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: Text(
-                      card.title ??
-                          (card.sourceType == 'HUB_BATCH'
-                              ? 'Hub batch'
-                              : 'Claim'),
-                      style: geoTitleStyle(context),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          card.title ??
+                              (card.sourceType == 'HUB_BATCH'
+                                  ? 'Hub batch'
+                                  : 'Claim'),
+                          style: geoTitleStyle(context),
+                        ),
+                        if (listingReference(card.raw) case final String ref)
+                          Text(
+                            ref,
+                            key: ValueKey('claim-reference-${card.claimId}'),
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1678,7 +1703,10 @@ class _MyClaimsPageState extends State<MyClaimsPage>
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (collectionPath != null)
-                        GeoStatusChip(collectionPath, tone: GeoTone.neutral),
+                        PickupTypeBadge(
+                          collectionPath: card.raw['collection_path'],
+                          sourceType: card.sourceType,
+                        ),
                       if (card.listingWeightKg != null)
                         _NgoListingMetric('${card.listingWeightKg} kg'),
                     ],
@@ -1718,9 +1746,8 @@ class _MyClaimsPageState extends State<MyClaimsPage>
             if (!_reader.fresh)
               const Text('Refresh required before claim actions.'),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
+            ClaimCardActions(
+              primary: [
                 if (reconciling)
                   FilledButton.icon(
                     key: ValueKey('claim-reconciliation-${card.claimId}'),
@@ -1759,10 +1786,7 @@ class _MyClaimsPageState extends State<MyClaimsPage>
                     child: const Text('Confirm Handover'),
                   ),
               ],
-            ),
-            Wrap(
-              spacing: 8,
-              children: [
+              secondary: [
                 TextButton.icon(
                   onPressed: () => _audit(card.claimId),
                   icon: const Icon(Icons.history),
@@ -1778,6 +1802,56 @@ class _MyClaimsPageState extends State<MyClaimsPage>
           ],
         ),
       ),
+    );
+  }
+}
+
+class ClaimCardActions extends StatelessWidget {
+  const ClaimCardActions({
+    super.key,
+    required this.primary,
+    required this.secondary,
+  });
+
+  final List<Widget> primary;
+  final List<Widget> secondary;
+
+  @override
+  Widget build(BuildContext context) {
+    final actions = [...primary, ...secondary];
+    if (actions.length == 2) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth <
+              MediaQuery.textScalerOf(context).scale(296)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                actions.first,
+                const SizedBox(height: 4),
+                actions.last,
+              ],
+            );
+          }
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: actions.first),
+                const SizedBox(width: 8),
+                Expanded(child: actions.last),
+              ],
+            ),
+          );
+        },
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (primary.isNotEmpty) Wrap(spacing: 8, children: primary),
+        if (secondary.isNotEmpty) Wrap(spacing: 8, children: secondary),
+      ],
     );
   }
 }
@@ -1857,6 +1931,9 @@ class NgoListingDetailsPage extends StatefulWidget {
   final VoidCallback? onClaimConfirmed;
   final Future<Object?> Function()? listingsLoader;
   final Future<Map<String, dynamic>> Function()? detailsLoader;
+  final Future<List<Map<String, dynamic>>> Function(String donationId)?
+  donationPhotosLoader;
+  final Future<String> Function(String path)? photoUrlResolver;
   final Future<bool> Function()? routingLoader;
   final Future<Object?> Function(String listing, String request)? claimSender;
   final String? Function()? identity;
@@ -1868,6 +1945,8 @@ class NgoListingDetailsPage extends StatefulWidget {
     this.onClaimConfirmed,
     this.listingsLoader,
     this.detailsLoader,
+    this.donationPhotosLoader,
+    this.photoUrlResolver,
     this.routingLoader,
     this.claimSender,
     this.identity,
@@ -1969,8 +2048,9 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
         if (!_availabilityVerified) _leaveUnavailableListing();
       }
       return data;
-    } catch (_) {
+    } catch (error) {
       if (mounted && generation == _availabilityGeneration) {
+        logNgoReadFailure('Donation availability', error);
         setState(() {
           _availabilityVerified = false;
           _refreshing = false;
@@ -2126,9 +2206,16 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       return;
     }
 
+    // No permitted pickup fits within the claim lease yet: the listing itself is
+    // still available, so it stays on screen and the NGO can claim again later.
+    final pickupWindowUnavailable =
+        !confirmedSuccess &&
+        outcome == 'INELIGIBLE' &&
+        reason == pickupWindowUnavailableReason;
+
     // The database returned a complete terminal result. Removing the stored
     // key is best-effort; if it fails, replaying it remains idempotent.
-    if (mounted) {
+    if (mounted && !pickupWindowUnavailable) {
       setState(() {
         _availabilityVerified = false;
         if (!confirmedSuccess) _conflict = true;
@@ -2141,6 +2228,32 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       }
     } catch (_) {}
     if (!mounted) return;
+    if (pickupWindowUnavailable) {
+      final message = pickupWindowUnavailableMessage(
+        _currentListing['source_type']?.toString(),
+      );
+      setState(() {
+        _claimBusy = false;
+        _rejectionMessage = message;
+        _savedAttemptFinished = savedRequest != null;
+      });
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const Key('pickup-window-unavailable'),
+          icon: const Icon(Icons.schedule_outlined),
+          title: const Text(pickupWindowUnavailableTitle),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     if (!confirmedSuccess) {
       _rejectionMessage = claimRejectionMessage(reason);
       if (kDebugMode) {
@@ -2247,21 +2360,19 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
 
     // Photos are optional. A missing record or a Storage/photo-read failure
     // must not hide details that the protected listing RPC authorized.
-    final images = await _loadOptionalListingImages(
-      isBatch ? 'get_batch_images' : 'get_donation_images',
-      isBatch
-          ? {'p_batch': row['batch_id']}
-          : {'p_donation': row['donation_id']},
-    );
+    final images = isBatch
+        ? null
+        : await _loadOptionalListingRows('get_donation_images', {
+            'p_donation': row['donation_id'],
+          });
     // Items with their own photos. The reader authorizes exactly the
     // donations of get_eligible_listing_constituents_v2 and, like the photo
     // reads above, is optional.
-    final items = await _loadOptionalListingImages(
-      'get_eligible_listing_items',
-      {'p_listing': row['listing_id']},
-    );
+    final items = await _loadOptionalListingRows('get_eligible_listing_items', {
+      'p_listing': row['listing_id'],
+    });
     return {
-      'images': images,
+      'images': images ?? <Map<String, dynamic>>[],
       'items': items,
       'constituents': constituents,
       // discover_eligible_listings() returned this row only while it was
@@ -2271,20 +2382,29 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
     };
   }
 
-  Future<List<Map<String, dynamic>>> _loadOptionalListingImages(
+  Future<List<Map<String, dynamic>>?> _loadOptionalListingRows(
     String rpc,
     Map<String, dynamic> params,
   ) async {
     try {
       final response = await _db.rpc(rpc, params: params);
-      if (response is! List) return [];
+      if (response is! List) return null;
       return response
           .map((image) => Map<String, dynamic>.from(image as Map))
           .toList();
     } catch (_) {
-      return [];
+      return null;
     }
   }
+
+  Future<List<Map<String, dynamic>>> _loadBatchDonationPhotos(
+    String donationId,
+  ) async =>
+      widget.donationPhotosLoader?.call(donationId) ??
+      (await _loadOptionalListingRows('get_donation_images', {
+            'p_donation': donationId,
+          }) ??
+          const []);
 
   @override
   Widget build(BuildContext context) =>
@@ -2356,15 +2476,17 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       future: _details,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return Center(
-            child: Text('Listing details unavailable: ${snapshot.error}'),
+          return GeoLoadErrorState(
+            title: 'Unable to load listing details',
+            onRetry: _refreshAvailability,
           );
         }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
         final data = snapshot.data!;
-        final images = _availabilityVerified
+        final isBatch = _currentListing['source_type'] == 'HUB_BATCH';
+        final images = _availabilityVerified && !isBatch
             ? (data['images'] as List).cast<Map<String, dynamic>>()
             : <Map<String, dynamic>>[];
         final constituents = _availabilityVerified
@@ -2373,7 +2495,7 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
         final listingItems = _availabilityVerified
             ? (data['items'] as List? ?? const []).cast<Map<String, dynamic>>()
             : <Map<String, dynamic>>[];
-        final cover = _availabilityVerified
+        final cover = _availabilityVerified && !isBatch
             ? _currentListing['primary_image_path']?.toString()
             : null;
         final imagePaths = images
@@ -2381,9 +2503,11 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
             .where((path) => path.isNotEmpty)
             .toList();
         if (cover != null && cover.isNotEmpty) imagePaths.insert(0, cover);
-        for (final constituent in constituents) {
-          final path = constituent['primary_image_path']?.toString();
-          if (path != null && path.isNotEmpty) imagePaths.add(path);
+        if (!isBatch) {
+          for (final constituent in constituents) {
+            final path = constituent['primary_image_path']?.toString();
+            if (path != null && path.isNotEmpty) imagePaths.add(path);
+          }
         }
         final uniqueImagePaths = imagePaths.toSet().toList();
         // Item photos are shown beside their items, not again in the gallery.
@@ -2391,124 +2515,110 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
           uniqueImagePaths,
           listingItems,
         );
+        final donation = !isBatch ? constituents.firstOrNull : null;
+        final status = _verificationFailed
+            ? 'Unable to verify availability'
+            : _refreshing
+            ? 'Checking availability…'
+            : !_availabilityVerified
+            ? 'Unavailable to claim'
+            : friendlyWorkflowStatus(
+                data['progress_status'] ?? donation?['donation_status'],
+              );
+        final weight =
+            _currentListing['listing_weight_kg'] ??
+            donation?['total_weight_kg'];
+        final description = _availabilityVerified && !_refreshing
+            ? (donation == null ? null : _donationDescription(donation)) ??
+                  _donationDescription(_currentListing)
+            : null;
+        final distance = _currentListing['distance_m'];
+        final reference = isBatch
+            ? hubBatchReference(_currentListing['batch_id'])
+            : donationReference(
+                _currentListing['donation_id'] ?? donation?['donation_id'],
+              );
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            Card(
+              key: const Key('ngo-donation-overview'),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Donation overview',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    DonationCardContent(
+                      title:
+                          (_currentListing['title'] ?? donation?['title'])
+                              ?.toString() ??
+                          (isBatch ? 'Community Hub Batch' : 'Donation'),
+                      titleStyle: geoTitleStyle(context),
+                      badge: GeoStatusChip(
+                        status,
+                        tone: _availabilityVerified
+                            ? GeoTone.success
+                            : GeoTone.neutral,
+                      ),
+                      facts: {
+                        'Total weight': weight == null
+                            ? 'Unavailable'
+                            : '$weight kg',
+                        'Pickup type':
+                            collectionPathBadgeLabel(
+                              _currentListing['collection_path'],
+                              listingSourceType: _currentListing['source_type'],
+                            ) ??
+                            'Unavailable',
+                        if (_availabilityVerified &&
+                            distance is num &&
+                            distance.isFinite &&
+                            distance >= 0)
+                          'Road distance': _ngoListingRoadDistance(distance)!,
+                        'Reference': ?reference,
+                      },
+                      footer: description == null
+                          ? null
+                          : _DonationDescription(description),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             if (_conflict ||
                 (!_availabilityVerified &&
                     !_verificationFailed &&
-                    !_refreshing)) ...[
-              const Text(
-                'Donation availability changed',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const Text(
-                'This donation is no longer available to claim. Please refresh the donation list.',
-              ),
-            ],
-            if (_refreshing) const Text('Checking availability…'),
-            if (_verificationFailed)
-              const Text('Unable to verify availability'),
-            Text(
-              widget.listing['title']?.toString() ?? 'Community Hub Batch',
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            Text('${widget.listing['listing_weight_kg']} kg'),
-            const SizedBox(height: 4),
-            Text(
-              collectionPathBadgeLabel(
-                    _currentListing['collection_path'],
-                    listingSourceType: _currentListing['source_type'],
-                  ) ??
-                  'Collection path unavailable',
-            ),
-            const SizedBox(height: 8),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.check_circle_outline),
-                title: const Text('Listing availability'),
-                subtitle: Text(
-                  _verificationFailed
-                      ? 'Unable to verify availability'
-                      : _refreshing
-                      ? 'Checking availability…'
-                      : !_availabilityVerified
-                      ? 'Unavailable for your account in the latest authorized discovery response.'
-                      : 'Eligible in the latest discovery response. Availability and claim eligibility are rechecked by the database when you claim.',
+                    !_refreshing))
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  'Donation availability changed. Refresh your listings.',
                 ),
               ),
-            ),
-            GeoStatusTimeline(
-              title: widget.listing['source_type'] == 'HUB_BATCH'
-                  ? 'Batch Progress'
-                  : 'Donation Progress',
-              currentStatus: !_availabilityVerified
-                  ? (_verificationFailed
-                        ? 'Unable to verify availability'
-                        : _refreshing
-                        ? 'Checking availability'
-                        : 'Unavailable to claim')
-                  : friendlyWorkflowStatus(data['progress_status']),
-              pendingMilestones:
-                  _availabilityVerified &&
-                      data['progress_status'] == 'AVAILABLE'
-                  ? pendingDonationMilestones(
-                      collectionPath: 'DIRECT_PICKUP',
-                      currentStatus: 'AVAILABLE',
-                    )
-                  : const [],
-              emptyMessage:
-                  'This state is present in the eligible discovery response. Historical status timestamps are not provided on this screen.',
-            ),
-            const SizedBox(height: 12),
-            if (galleryPaths != null) ...[
+            if (isBatch &&
+                _availabilityVerified &&
+                snapshot.connectionState == ConnectionState.done) ...[
+              const SizedBox(height: 12),
+              _HubBatchDonations(
+                scopeId: _currentListing['listing_id'].toString(),
+                donations: constituents,
+                items: listingItems,
+                itemsAvailable: data['items'] != null,
+                photosLoader: _loadBatchDonationPhotos,
+                urlResolver: widget.photoUrlResolver,
+              ),
+            ],
+            if (!isBatch && galleryPaths != null) ...[
+              const SizedBox(height: 12),
               DonationPhotoCarousel(paths: galleryPaths),
               const SizedBox(height: 12),
             ],
-            Text(
-              'Routing: ${roadStatusLine(widget.listing['routing_status'])}',
-            ),
-            const Text(
-              'A listing appears only after backend eligibility checks. The database rechecks the road distance (20 km or less) when you claim.',
-            ),
-            if (constituents.isNotEmpty) ...[
-              const Divider(),
-              Text(
-                widget.listing['source_type'] == 'HUB_BATCH'
-                    ? 'Donations in this batch'
-                    : 'Donation overview',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              for (final donation in constituents)
-                ListTile(
-                  leading: _StoredImageThumbnail(
-                    path: donation['primary_image_path']?.toString(),
-                  ),
-                  title: Text(donation['title'].toString()),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${donation['total_weight_kg']} kg · ${friendlyWorkflowStatus(donation['donation_status'])}',
-                      ),
-                      if (snapshot.connectionState == ConnectionState.done)
-                        if (_donationDescription(donation)
-                            case final String text)
-                          _DonationDescription(text),
-                    ],
-                  ),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => DonationPhotosPage(
-                        donationId: donation['donation_id'].toString(),
-                        title: donation['title'].toString(),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-            if (listingItems.isNotEmpty) ...[
+            if (!isBatch && listingItems.isNotEmpty) ...[
               const Divider(),
               Text(
                 'Items (${listingItems.length})',
@@ -2551,12 +2661,18 @@ class ClaimPickupDetailPage extends StatefulWidget {
   /// Reconciliation reads/submissions for the linked reconciliation page.
   /// Defaults to the live participant-scoped repository; injected by tests.
   final ClaimCoordinationRepository? coordinationRepository;
+
+  /// Donation / hub-batch IDs of the NGO's own claims (display only). Defaults
+  /// to `get_my_claim_references` when the page reads live; a failure only hides
+  /// the reference.
+  final Future<Object?> Function()? referencesLoader;
   const ClaimPickupDetailPage({
     super.key,
     required this.claimId,
     this.reader,
     this.photoUrlResolver,
     this.coordinationRepository,
+    this.referencesLoader,
   });
 
   @override
@@ -2626,7 +2742,22 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
     if (claimCard == null) {
       throw StateError('Claim details could not be verified for this account.');
     }
-    final presentation = ClaimCard.fromJson(claimCard);
+    final referencesLoader =
+        widget.referencesLoader ??
+        (widget.reader == null
+            ? () => _db.rpc('get_my_claim_references')
+            : null);
+    Map<String, dynamic> verifiedCard = claimCard;
+    if (referencesLoader != null) {
+      try {
+        verifiedCard = mergeClaimReferences([
+          verifiedCard,
+        ], await referencesLoader()).single;
+      } catch (_) {
+        // Display only: the claim card stays authoritative without it.
+      }
+    }
+    final presentation = ClaimCard.fromJson(verifiedCard);
     // Basic claim history is available from the owned card and audit stream.
     // Do not fetch operational detail or historical constituents for this view.
     final cardOnly =
@@ -2667,32 +2798,6 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
       result['constituents'] = constituents
           .map((row) => Map<String, dynamic>.from(row as Map))
           .toList();
-      // Claim detail returns donation_ids rather than a singular donation_id.
-      // Use the claim-authorized constituents before requesting photo metadata.
-      final donationIds = (result['constituents'] as List)
-          .map((row) => row['donation_id']?.toString())
-          .whereType<String>()
-          .where((id) => id.isNotEmpty)
-          .toSet();
-      final images = <Map<String, dynamic>>[];
-      for (final donationId in donationIds) {
-        try {
-          final photos = await _reader.rpc(
-            'get_donation_images',
-            params: {'p_donation': donationId},
-          );
-          if (photos is! List || photos.any((row) => row is! Map)) {
-            throw const FormatException('Invalid photo metadata');
-          }
-          images.addAll(
-            photos.map((row) => Map<String, dynamic>.from(row as Map)),
-          );
-        } catch (error) {
-          // Optional media must never hide claim details or custody actions.
-          result['photo_error'] = _claimPhotoReadError(error);
-        }
-      }
-      result['donation_images'] = images;
       // Items with their own photos. The reader authorizes exactly the
       // donations of get_claimed_listing_constituents_v2 for this claim.
       try {
@@ -2700,18 +2805,23 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
           'get_claimed_listing_items',
           params: {'p_claim': widget.claimId},
         );
-        result['items'] = itemRows is List
-            ? itemRows
-                  .whereType<Map>()
-                  .map((row) => Map<String, dynamic>.from(row))
-                  .toList()
-            : <Map<String, dynamic>>[];
+        if (itemRows is List) {
+          final items = itemRows
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList();
+          result['items'] = items;
+          await _fillClaimItemPhotoPaths(
+            items,
+            (result['constituents'] as List).cast<Map<String, dynamic>>(),
+          );
+        }
       } catch (_) {
         // Optional item photos must never hide claim details or custody actions.
-        result['items'] = <Map<String, dynamic>>[];
+        result['items'] = null;
       }
     }
-    result['claim_card'] = claimCard;
+    result['claim_card'] = verifiedCard;
     result['presentation'] = presentation;
     result['card_only'] = cardOnly;
     result['constituents'] ??= <Map<String, dynamic>>[];
@@ -2754,6 +2864,63 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
       );
     }
     return result;
+  }
+
+  // Recover a missing path only when another authorized read supplies the
+  // exact image linked to this item. A cover or display position is not a link.
+  Future<void> _fillClaimItemPhotoPaths(
+    List<Map<String, dynamic>> items,
+    List<Map<String, dynamic>> constituents,
+  ) async {
+    final donationIds = {
+      for (final row in constituents)
+        if (row['donation_id'] case final String id) id,
+    };
+    final missingByDonation = <String, List<Map<String, dynamic>>>{};
+    for (final item in items) {
+      final id = item['donation_id'];
+      if (id is String &&
+          donationIds.contains(id) &&
+          item['photo_image_id'] is String &&
+          DonationItemPhotoRules.photoPath(item) == null) {
+        missingByDonation.putIfAbsent(id, () => []).add(item);
+      }
+    }
+    for (final entry in missingByDonation.entries) {
+      try {
+        final photos = await _loadClaimDonationPhotos(entry.key);
+        final paths = {
+          for (final photo in photos)
+            if (photo['image_id'] is String &&
+                photo['storage_path'] is String &&
+                (photo['storage_path'] as String).trim().isNotEmpty)
+              photo['image_id']: photo['storage_path'],
+        };
+        for (final item in entry.value) {
+          item['photo_path'] = paths[item['photo_image_id']];
+        }
+      } catch (_) {
+        // Optional photos cannot block claim details or custody actions.
+      }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _loadClaimDonationPhotos(
+    String donationId,
+  ) async {
+    final reader = _reader;
+    final identity = reader.identity;
+    final photos = await reader.rpc(
+      'get_donation_images',
+      params: {'p_donation': donationId},
+    );
+    if (identity != reader.identity) {
+      throw StateError('Account changed. Refresh details.');
+    }
+    if (photos is! List || photos.any((row) => row is! Map)) {
+      throw const FormatException('Invalid photo metadata');
+    }
+    return photos.map((row) => Map<String, dynamic>.from(row as Map)).toList();
   }
 
   /// Opens the single reconciliation interface (v2 panel) for this claim and
@@ -2833,19 +3000,27 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
             .cast<Map<String, dynamic>>();
         final claimItems = (data['items'] as List? ?? const [])
             .cast<Map<String, dynamic>>();
-        final claimGalleryPaths = DonationItemPhotoRules.legacyGalleryPaths({
-          for (final donation in constituents) ...[
-            if (donation['batch_cover_path'] is String)
-              donation['batch_cover_path'] as String,
-            if (donation['primary_image_path'] is String)
-              donation['primary_image_path'] as String,
-          ],
-          for (final image in (data['donation_images'] as List? ?? const []))
-            if (image['storage_path'] is String)
-              image['storage_path'] as String,
-        }, claimItems);
-        final presentation = data['presentation'] as ClaimCard;
+        final claimDonationIds = <String>{
+          for (final donation in constituents)
+            if (donation['donation_id'] != null) '${donation['donation_id']}',
+          for (final id in (data['donation_ids'] as List? ?? const []))
+            if (id != null) '$id',
+        };
         final card = data['claim_card'] as Map<String, dynamic>;
+        final isHubClaim =
+            (card['source_type'] ?? data['source_type']) == 'HUB_BATCH';
+        // A hub claim shows its batch (its donations are listed below with
+        // their own references); a household claim shows its donation.
+        final claimReference = isHubClaim
+            ? hubBatchReference(card['batch_id'])
+            : donationReference(card['donation_id']) ??
+                  (claimDonationIds.length == 1
+                      ? donationReference(claimDonationIds.single)
+                      : null);
+        final claimReferenceLabel = isHubClaim
+            ? 'Hub batch reference'
+            : 'Donation reference';
+        final presentation = data['presentation'] as ClaimCard;
         final auditRows = (data['audit_events'] as List? ?? const [])
             .cast<Map<String, dynamic>>();
         final claimEvents = recordedAuditEvents(
@@ -2859,13 +3034,10 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
           },
         );
         final claimedAt = card['claimed_at']?.toString();
-        if (claimedAt != null && DateTime.tryParse(claimedAt) != null) {
+        if (parseDisplayInstant(claimedAt) case final DateTime created) {
           claimEvents.insert(
             0,
-            StatusTimelineEvent(
-              title: 'Claim created',
-              occurredAt: DateTime.parse(claimedAt),
-            ),
+            StatusTimelineEvent(title: 'Claim created', occurredAt: created),
           );
         }
         final cardOnly = data['card_only'] == true;
@@ -2879,13 +3051,6 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
         );
         final weight =
             data['listing_weight_kg'] ?? presentation.listingWeightKg;
-        final cover = presentation.primaryImagePath;
-        final showHistoricalCover =
-            cardOnly &&
-            cover != null &&
-            cover.isNotEmpty &&
-            (presentation.displayStatus == ClaimDisplayStatus.collected ||
-                presentation.displayStatus == ClaimDisplayStatus.completed);
         final isReconciliationRequired =
             !cardOnly && claimStatus == 'RECONCILIATION_REQUIRED';
         final privateDonorLocationAllowed =
@@ -2897,7 +3062,20 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
               builder: (context, constraints) => Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: Text(title, style: geoTitleStyle(context))),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: geoTitleStyle(context)),
+                        if (claimReference != null)
+                          Text(
+                            claimReference,
+                            key: const Key('claim-detail-reference'),
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(width: 8),
                   ConstrainedBox(
                     constraints: BoxConstraints(
@@ -2980,6 +3158,8 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
                 ),
               ),
             _section(context, 'Claim summary', [
+              if (claimReference != null)
+                _claimDetailRow(claimReferenceLabel, claimReference),
               _claimDetailRow('Claim ID', widget.claimId),
               _claimDetailRow(
                 'Created',
@@ -2999,14 +3179,6 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
               if (presentation.releaseReason != null)
                 _claimDetailRow('Release reason', presentation.releaseReason),
             ]),
-            if (showHistoricalCover)
-              _section(context, 'Donation photo', [
-                _CollectedClaimCover(
-                  key: ValueKey((_generation, cover)),
-                  path: cover,
-                  resolver: widget.photoUrlResolver,
-                ),
-              ]),
             if (!cardOnly) ...[
               _section(context, 'Pickup location', [
                 if (data['source_type'] == 'DIRECT_DONATION' &&
@@ -3028,73 +3200,42 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
                     ),
                 ],
               ]),
-              _section(context, 'Donation photos and summary', [
-                if (data['photo_error'] != null)
-                  Text(data['photo_error'].toString()),
-                // Item photos are shown beside their items, not again here.
-                if (claimGalleryPaths != null)
-                  DonationPhotoCarousel(
-                    paths: claimGalleryPaths,
-                    urlResolver: widget.photoUrlResolver,
-                    showLoadErrors: true,
-                    emptyMessage: data['photo_error'] == null
-                        ? 'No donation photos available to your account'
-                        : 'Donation photos could not be loaded',
-                  ),
-                if (claimItems.isNotEmpty) ...[
-                  const Divider(),
-                  Text('Items (${claimItems.length})'),
-                  _DonationItemList(
-                    items: claimItems,
-                    donationTitles: {
-                      for (final donation in constituents)
-                        '${donation['donation_id']}': '${donation['title']}',
-                    },
-                    urlResolver: widget.photoUrlResolver,
-                  ),
-                ],
-                if (data['source_type'] == 'HUB_BATCH') ...[
-                  const Divider(),
-                  const Text('Whole donations in this batch'),
-                  for (final donation in constituents)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: _StoredImageThumbnail(
-                        path: donation['primary_image_path']?.toString(),
-                        urlResolver: widget.photoUrlResolver,
-                      ),
-                      title: Text(donation['title'].toString()),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${donation['total_weight_kg'] ?? donation['weight_kg'] ?? '—'} kg · ${friendlyWorkflowStatus(donation['donation_status'])}',
-                          ),
-                          if (privateDonorLocationAllowed)
-                            if (_donationDescription(donation)
-                                case final String text)
-                              _DonationDescription(text),
-                        ],
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => DonationPhotosPage(
-                            donationId: donation['donation_id'].toString(),
-                            title: donation['title'].toString(),
-                          ),
-                        ),
-                      ),
-                    ),
-                ] else if (privateDonorLocationAllowed)
+              if (isHubClaim) ...[
+                const SizedBox(height: 12),
+                _HubBatchDonations(
+                  scopeId: widget.claimId,
+                  donations: constituents,
+                  items: claimItems,
+                  itemsAvailable: data['items'] != null,
+                  photosLoader: _loadClaimDonationPhotos,
+                  urlResolver: widget.photoUrlResolver,
+                  showDescriptions: privateDonorLocationAllowed,
+                  showPhotoErrors: true,
+                ),
+              ] else ...[
+                if (privateDonorLocationAllowed)
                   for (final donation in constituents)
                     if (_donationDescription(donation) case final String text)
                       _DonationDescription(text),
-              ]),
+                const SizedBox(height: 12),
+                GeoSectionTitle('Items (${claimItems.length})'),
+                if (claimItems.isEmpty)
+                  Text(
+                    data['items'] == null
+                        ? 'Items unavailable'
+                        : 'No items to show.',
+                  ),
+                for (final item in claimItems)
+                  _DonationItemCard(
+                    item: item,
+                    urlResolver: widget.photoUrlResolver,
+                  ),
+              ],
             ],
+            const SizedBox(height: 12),
             GeoStatusTimeline(
               title: 'Claim and Pickup History',
+              eventCards: true,
               events: claimEvents,
               errorMessage: data['audit_error']?.toString(),
               emptyMessage: 'No recorded claim or pickup events are available.',
@@ -3127,44 +3268,6 @@ class _DonationDescription extends StatelessWidget {
         Text(text),
       ],
     ),
-  );
-}
-
-class _CollectedClaimCover extends StatefulWidget {
-  const _CollectedClaimCover({super.key, required this.path, this.resolver});
-
-  final String path;
-  final Future<String> Function(String path)? resolver;
-
-  @override
-  State<_CollectedClaimCover> createState() => _CollectedClaimCoverState();
-}
-
-class _CollectedClaimCoverState extends State<_CollectedClaimCover> {
-  late final Future<String> _url = Future.sync(
-    () =>
-        widget.resolver?.call(widget.path) ??
-        createDonationPhotoSignedUrl(
-          _db,
-          widget.path,
-          surface: 'Collected claim',
-        ),
-  );
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<String>(
-    future: _url,
-    builder: (context, snapshot) {
-      final url = snapshot.data;
-      if (url == null || url.isEmpty) return const SizedBox.shrink();
-      return Image.network(
-        url,
-        key: const Key('collected-claim-cover'),
-        height: 160,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-      );
-    },
   );
 }
 
@@ -3227,6 +3330,9 @@ class _ItemPhotoField extends StatelessWidget {
   final VoidCallback onPick;
   final VoidCallback onRemove;
 
+  /// The first item's photo is the donation cover.
+  final bool isCover;
+
   /// Show that this item still needs a photo (not while photos are copying).
   final bool showMissing;
   const _ItemPhotoField({
@@ -3235,61 +3341,298 @@ class _ItemPhotoField extends StatelessWidget {
     required this.onPick,
     required this.onRemove,
     required this.showMissing,
+    this.isCover = false,
   });
 
-  static const missingText = 'Photo required';
+  static const title = 'Photo';
+  static const requirementText = '1 photo required for each item';
+  static const coverText = 'This photo is the donation cover.';
+  static const addLabel = 'Add photo';
+  static const changeLabel = 'Change photo';
+  static const missingText = 'Required';
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final selected = photo;
-    if (selected == null) {
-      final error = Theme.of(context).colorScheme.error;
-      return Align(
-        alignment: Alignment.centerLeft,
-        child: Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          children: [
+    final missing = selected == null && showMissing;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: .35),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: missing
+              ? scheme.error.withValues(alpha: .45)
+              : scheme.outlineVariant,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.photo_camera_outlined,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Text(title, style: theme.textTheme.titleSmall),
+              const Spacer(),
+              if (missing)
+                Text(
+                  missingText,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                )
+              else if (selected != null)
+                Icon(Icons.check_circle, size: 18, color: scheme.primary),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            isCover ? '$requirementText. $coverText' : requirementText,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (selected == null)
             OutlinedButton.icon(
               onPressed: enabled ? onPick : null,
               icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: const Text('Add item photo'),
+              label: const Text(addLabel),
+            )
+          else
+            Row(
+              key: ValueKey(selected.id),
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.file(
+                    File(selected.file.path),
+                    width: 72,
+                    height: 72,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 72,
+                      height: 72,
+                      color: scheme.surfaceContainerHighest,
+                      child: const Icon(Icons.broken_image_outlined),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        selected.file.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: TextButton.icon(
+                              onPressed: enabled ? onPick : null,
+                              icon: const Icon(Icons.swap_horiz, size: 18),
+                              label: const Text(changeLabel),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Remove item photo',
+                            onPressed: enabled ? onRemove : null,
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            if (showMissing)
-              Text(
-                missingText,
-                style: TextStyle(color: error, fontWeight: FontWeight.w600),
-              ),
-          ],
-        ),
-      );
-    }
-    return ListTile(
-      key: ValueKey(selected.id),
-      contentPadding: EdgeInsets.zero,
-      leading: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Image.file(
-          File(selected.file.path),
-          width: 56,
-          height: 56,
-          fit: BoxFit.cover,
-        ),
+        ],
       ),
-      title: const Text('Item photo'),
-      subtitle: Text(selected.file.name),
-      trailing: Wrap(
+    );
+  }
+}
+
+/// Pickup location actions: one row when there is room, otherwise stacked.
+class _PickupLocationActions extends StatelessWidget {
+  final bool hasLocation;
+  final bool hasSavedAddresses;
+  final bool enabled;
+  final VoidCallback onChoose;
+  final VoidCallback onSaved;
+  const _PickupLocationActions({
+    required this.hasLocation,
+    required this.hasSavedAddresses,
+    required this.enabled,
+    required this.onChoose,
+    required this.onSaved,
+  });
+
+  static const chooseLabel = 'Select location';
+  static const changeLabel = 'Change location';
+  static const savedLabel = 'Saved addresses';
+
+  static final _compact = OutlinedButton.styleFrom(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+    visualDensity: VisualDensity.compact,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final choose = OutlinedButton.icon(
+      style: _compact,
+      onPressed: enabled ? onChoose : null,
+      icon: const Icon(Icons.location_on_outlined, size: 18),
+      label: Text(hasLocation ? changeLabel : chooseLabel),
+    );
+    if (!hasSavedAddresses) {
+      return Align(alignment: Alignment.centerLeft, child: choose);
+    }
+    final saved = OutlinedButton.icon(
+      style: _compact,
+      onPressed: enabled ? onSaved : null,
+      icon: const Icon(Icons.bookmark_outline, size: 18),
+      label: const Text(savedLabel),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Side by side unless the screen (or a large text size) is too narrow.
+        final needed = MediaQuery.textScalerOf(context).scale(280);
+        if (constraints.maxWidth < needed) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [choose, const SizedBox(height: 8), saved],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: choose),
+            const SizedBox(width: 8),
+            Expanded(child: saved),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// The selected pickup address: readable address lines, road access, the
+/// coordinates as secondary text and, for a new address, "Save this address".
+class _PickupAddressCard extends StatelessWidget {
+  final LocationResult location;
+  final String? savedLabel;
+  final bool showSave;
+  final VoidCallback? onSave;
+  const _PickupAddressCard({
+    required this.location,
+    required this.savedLabel,
+    required this.showSave,
+    required this.onSave,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    final lines = addressDisplayLines(location.address);
+    final road = location.roadAccess;
+    return Container(
+      key: const Key('pickup-address-card'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: .35),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IconButton(
-            tooltip: 'Replace item photo',
-            onPressed: enabled ? onPick : null,
-            icon: const Icon(Icons.refresh),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                savedLabel == null ? Icons.place_outlined : Icons.bookmark,
+                size: 20,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (savedLabel != null)
+                      Text(savedLabel!, style: theme.textTheme.labelLarge),
+                    for (final (index, line) in lines.indexed)
+                      Text(
+                        line,
+                        style: index == 0
+                            ? theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              )
+                            : theme.textTheme.bodyMedium,
+                      ),
+                    if (road != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            road.routable
+                                ? Icons.check_circle_outline
+                                : Icons.block,
+                            size: 16,
+                            color: road.routable
+                                ? scheme.primary
+                                : scheme.error,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Road access: ${road.summary}',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Text(
+                      '${location.latitude.toStringAsFixed(6)}, '
+                      '${location.longitude.toStringAsFixed(6)}',
+                      style: secondary,
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          IconButton(
-            tooltip: 'Remove item photo',
-            onPressed: enabled ? onRemove : null,
-            icon: const Icon(Icons.close),
-          ),
+          if (showSave)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: onSave,
+                icon: const Icon(Icons.bookmark_add_outlined),
+                label: const Text('Save this address'),
+              ),
+            )
+          else
+            const SizedBox(height: 8),
         ],
       ),
     );
@@ -3304,7 +3647,19 @@ class CreateDonationPage extends StatefulWidget {
   final Future<List<DonationPhotoSelection>> Function(List<String>)?
   photoCopier;
 
-  const CreateDonationPage({super.key, this.copyFrom, this.photoCopier});
+  /// The donor's saved pickup addresses (device-local; tests inject one).
+  final SavedAddressStore? savedAddressStore;
+
+  /// Overrides the preview_location_routing RPC for a saved address (tests).
+  final RoadAccessCheck? roadAccessCheck;
+
+  const CreateDonationPage({
+    super.key,
+    this.copyFrom,
+    this.photoCopier,
+    this.savedAddressStore,
+    this.roadAccessCheck,
+  });
   @override
   State<CreateDonationPage> createState() => _CreateDonationPageState();
 }
@@ -3325,11 +3680,105 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
   /// photos belong to no item, so the donor chooses item photos again.
   bool earlierPhotosNotCopied = false;
 
+  late final SavedAddressStore _savedAddressStore =
+      widget.savedAddressStore ?? SavedAddressStore();
+  List<SavedAddress> savedAddresses = const [];
+
+  /// A saved address whose road access is being checked again.
+  bool checkingSavedAddress = false;
+  String? savedAddressMessage;
+
   @override
   void initState() {
     super.initState();
     final source = widget.copyFrom;
     if (source != null) _copyFrom(source);
+    _loadSavedAddresses();
+  }
+
+  Future<void> _loadSavedAddresses() async {
+    try {
+      final addresses = await _savedAddressStore.load();
+      if (mounted) setState(() => savedAddresses = addresses);
+    } catch (_) {
+      // Saved addresses are a convenience; the map picker always works.
+    }
+  }
+
+  /// The saved address at the selected pickup point, if any.
+  SavedAddress? get _savedPickup {
+    final location = pickupLocation;
+    if (location == null) return null;
+    for (final address in savedAddresses) {
+      if (address.isSamePlace(location.latitude, location.longitude)) {
+        return address;
+      }
+    }
+    return null;
+  }
+
+  /// Uses a saved address after checking its road access again, exactly as
+  /// the map picker does. The database validates the point again on submit.
+  Future<void> useSavedAddress() async {
+    if (busy || checkingSavedAddress || savedAddresses.isEmpty) return;
+    final chosen = await chooseSavedAddress(context, savedAddresses);
+    if (chosen == null || !mounted) return;
+    setState(() {
+      checkingSavedAddress = true;
+      savedAddressMessage = null;
+    });
+    try {
+      final check = widget.roadAccessCheck ?? previewLocationRouting;
+      final road = (await check(
+        chosen.latitude,
+        chosen.longitude,
+      )).forPoint(chosen.latitude, chosen.longitude);
+      if (!mounted) return;
+      setState(() {
+        if (road.routable) {
+          pickupLocation = chosen.toLocation(roadAccess: road);
+          _resetCreateRequest();
+        } else {
+          savedAddressMessage =
+              '"${chosen.label}" cannot be used: '
+              '${road.summary}';
+        }
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => savedAddressMessage =
+              'Road access could not be checked: '
+              '${error is PostgrestException ? error.message : error}',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => checkingSavedAddress = false);
+    }
+  }
+
+  /// Saves the confirmed pickup location for later donations.
+  Future<void> saveCurrentAddress() async {
+    final location = pickupLocation;
+    if (location == null || busy) return;
+    final label = await askSavedAddressLabel(
+      context,
+      initialLabel: suggestedAddressLabel(location.address),
+    );
+    if (label == null || !mounted) return;
+    try {
+      final addresses = await _savedAddressStore.add(label, location);
+      if (!mounted) return;
+      setState(() => savedAddresses = addresses);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Saved "${label.trim()}" to this device.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error is StateError ? error.message : '$error')),
+      );
+    }
   }
 
   /// Fills the form from a cancelled donation. The old donation stays cancelled;
@@ -3588,6 +4037,7 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
     final location = pickupLocation;
     return !busy &&
         !copyingPhotos &&
+        !checkingSavedAddress &&
         itemTotal != null &&
         DonationPhotoRules.titleError(title.text) == null &&
         DonationPhotoRules.descriptionError(description.text) == null &&
@@ -3612,6 +4062,7 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
     if (selected != null && mounted && !busy) {
       setState(() {
         pickupLocation = selected;
+        savedAddressMessage = null;
         _resetCreateRequest();
       });
     }
@@ -3776,10 +4227,8 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
         final total = _validatedItemTotal(choices);
         final directPickupPreview =
             total != null && previewCollectionPath(total) == 'DIRECT_PICKUP';
-        // Which items still need a photo; hidden while Donate Again copies photos.
-        final missingPhotos = copyingPhotos
-            ? null
-            : DonationItemPhotoRules.missingPhotoMessage(_itemHasPhoto);
+        final photosAdded = items.where((item) => item.photo != null).length;
+        final savedPickup = _savedPickup;
         return Form(
           child: ListView(
             padding: const EdgeInsets.all(16),
@@ -3834,63 +4283,86 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
                   _directPickupHint,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
-              OutlinedButton.icon(
-                onPressed: busy
-                    ? null
-                    : () => selectPickupLocation(directPickupPreview),
-                icon: const Icon(Icons.location_on_outlined),
-                label: Text(
-                  pickupLocation == null
-                      ? 'Select pickup location'
-                      : 'Change pickup location',
-                ),
-              ),
               if (pickupLocation != null) ...[
-                Text(pickupLocation!.address),
+                const SizedBox(height: 8),
+                _PickupAddressCard(
+                  location: pickupLocation!,
+                  savedLabel: savedPickup?.label,
+                  onSave:
+                      savedPickup == null &&
+                          pickupLocation!.roadAccess?.routable == true
+                      ? (busy ? null : saveCurrentAddress)
+                      : null,
+                  showSave:
+                      savedPickup == null &&
+                      pickupLocation!.roadAccess?.routable == true,
+                ),
+              ],
+              const SizedBox(height: 8),
+              _PickupLocationActions(
+                hasLocation: pickupLocation != null,
+                hasSavedAddresses: savedAddresses.isNotEmpty,
+                enabled: !busy && !checkingSavedAddress,
+                onChoose: () => selectPickupLocation(directPickupPreview),
+                onSaved: useSavedAddress,
+              ),
+              if (checkingSavedAddress) ...[
+                const SizedBox(height: 8),
+                const LinearProgressIndicator(),
+                const SizedBox(height: 4),
                 Text(
-                  '${pickupLocation!.latitude.toStringAsFixed(6)}, ${pickupLocation!.longitude.toStringAsFixed(6)}',
+                  'Checking road access…',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
-                if (pickupLocation!.roadAccess != null)
-                  Text(
-                    'Road access: ${pickupLocation!.roadAccess!.summary}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
+              ],
+              if (savedAddressMessage != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  savedAddressMessage!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               ],
               const SizedBox(height: 12),
               const Divider(),
               Text('Items', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 2),
               Text(
-                'Every item needs exactly one photo. The first item\'s photo '
-                'is the donation cover. Photos are resized before upload.',
+                'Each item needs one photo. The first item\'s photo is the '
+                'donation cover.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              if (missingPhotos != null)
+              if (items.length > 1 && !copyingPhotos)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.only(top: 4),
                   child: Text(
-                    missingPhotos,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
+                    'Photos added: $photosAdded of ${items.length}',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
+              const SizedBox(height: 8),
               ...items.asMap().entries.map((entry) {
                 final i = entry.key;
                 final item = entry.value;
                 return Card(
                   key: ObjectKey(item),
+                  margin: const EdgeInsets.only(bottom: 12),
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Row(
                           children: [
-                            Text('Item ${i + 1}'),
+                            Text(
+                              'Item ${i + 1}',
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
                             const Spacer(),
                             if (items.length > 1)
                               IconButton(
                                 icon: const Icon(Icons.delete_outline),
+                                tooltip: 'Remove item ${i + 1}',
                                 onPressed: busy
                                     ? null
                                     : () => setState(() {
@@ -3898,9 +4370,12 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
                                         item.dispose();
                                         _resetCreateRequest();
                                       }),
-                              ),
+                              )
+                            else
+                              const SizedBox(height: 48),
                           ],
                         ),
+                        const SizedBox(height: 4),
                         DropdownButtonFormField<String>(
                           initialValue: item.category,
                           decoration: const InputDecoration(
@@ -3923,6 +4398,7 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
                           autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (v) => item.categoryError(v, choices),
                         ),
+                        const SizedBox(height: 12),
                         TextFormField(
                           controller: item.name,
                           readOnly: busy,
@@ -3933,31 +4409,48 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
                           autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (v) => item.nameError(v ?? ''),
                         ),
-                        TextFormField(
-                          controller: item.quantity,
-                          readOnly: busy,
-                          keyboardType: TextInputType.number,
-                          onChanged: _onInputChanged,
-                          autovalidateMode: AutovalidateMode.onUserInteraction,
-                          validator: (v) => item.quantityError(v ?? ''),
-                          decoration: const InputDecoration(
-                            labelText: 'Quantity',
-                          ),
+                        const SizedBox(height: 12),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: item.quantity,
+                                readOnly: busy,
+                                keyboardType: TextInputType.number,
+                                onChanged: _onInputChanged,
+                                autovalidateMode:
+                                    AutovalidateMode.onUserInteraction,
+                                validator: (v) => item.quantityError(v ?? ''),
+                                decoration: const InputDecoration(
+                                  labelText: 'Quantity',
+                                  errorMaxLines: 3,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextFormField(
+                                controller: item.weight,
+                                readOnly: busy,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                onChanged: _onInputChanged,
+                                autovalidateMode:
+                                    AutovalidateMode.onUserInteraction,
+                                validator: (v) =>
+                                    parseDonationUnitWeight(v ?? '').error,
+                                decoration: const InputDecoration(
+                                  labelText: 'Unit weight (kg)',
+                                  errorMaxLines: 3,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        TextFormField(
-                          controller: item.weight,
-                          readOnly: busy,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          onChanged: _onInputChanged,
-                          autovalidateMode: AutovalidateMode.onUserInteraction,
-                          validator: (v) =>
-                              parseDonationUnitWeight(v ?? '').error,
-                          decoration: const InputDecoration(
-                            labelText: 'Unit weight (kg)',
-                          ),
-                        ),
+                        const SizedBox(height: 12),
                         DropdownButtonFormField<String>(
                           initialValue: item.condition,
                           decoration: const InputDecoration(
@@ -3981,9 +4474,10 @@ class _CreateDonationPageState extends State<CreateDonationPage> {
                                   _resetCreateRequest();
                                 }),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 16),
                         _ItemPhotoField(
                           photo: item.photo,
+                          isCover: i == 0,
                           showMissing: !copyingPhotos,
                           enabled: !busy && !copyingPhotos,
                           onPick: () => _pickItemPhoto(item),
@@ -5244,8 +5738,8 @@ class _DonorClaimHistoryCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Claim outcome: ${donorClaimOutcomeLabel(entry.outcome)}'),
-          if (entry.occurredAt != null)
-            Text('Updated: ${entry.occurredAt!.toUtc().toIso8601String()}'),
+          if (mytTimestamp(entry.occurredAt) case final String updated)
+            Text('Updated: $updated'),
           if (entry.hasConflictingRows)
             const Text(
               'Conflicting records were returned for this claim. Review is required; all distinct statements are shown below.',
@@ -5761,6 +6255,17 @@ String? _itemConditionLabel(Object? value) => switch (value?.toString()) {
   _ => null,
 };
 
+/// The item condition as a field value (the label already says
+/// "Condition").
+String _itemConditionValue(Object? value) => switch (value?.toString()) {
+  'NEW' => 'New',
+  'GOOD' => 'Good',
+  'FAIR' => 'Fair',
+  'POOR' => 'Needs repair',
+  final text? when text.isNotEmpty => text.replaceAll('_', ' ').toLowerCase(),
+  _ => 'Not stated',
+};
+
 /// An item's own photo beside the item; tap to view it larger.
 class _ItemPhotoThumbnail extends StatelessWidget {
   final String path;
@@ -5794,16 +6299,222 @@ class _ItemPhotoThumbnail extends StatelessWidget {
 }
 
 /// Authorized items with their own photos, for NGO listing and claim details:
-/// name, category, quantity, condition and photo. The NGO item readers return
-/// no donor identity and no item description.
+/// name, category, quantity, condition, unit weight and photo. The NGO item
+/// readers return no donor identity and no item description.
+class _HubBatchDonations extends StatelessWidget {
+  final String scopeId;
+  final List<Map<String, dynamic>> donations;
+  final List<Map<String, dynamic>> items;
+  final bool itemsAvailable;
+  final Future<List<Map<String, dynamic>>> Function(String) photosLoader;
+  final Future<String> Function(String path)? urlResolver;
+  final bool showDescriptions;
+  final bool showPhotoErrors;
+
+  const _HubBatchDonations({
+    required this.scopeId,
+    required this.donations,
+    required this.items,
+    required this.itemsAvailable,
+    required this.photosLoader,
+    this.urlResolver,
+    this.showDescriptions = true,
+    this.showPhotoErrors = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final donationsById = {
+      for (final donation in donations)
+        donation['donation_id']?.toString(): donation,
+    };
+    final itemsByDonation = <String?, List<Map<String, dynamic>>>{};
+    for (final item in items) {
+      final id = item['donation_id']?.toString();
+      itemsByDonation.putIfAbsent(id, () => []).add(item);
+    }
+    // The protected reads run separately. Keep any item returned without a
+    // matching constituent under its own reference instead of reassigning it.
+    final ids = {...donationsById.keys, ...itemsByDonation.keys};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GeoSectionTitle(
+          'Donations in this batch (${ids.whereType<String>().length})',
+        ),
+        if (ids.isEmpty) const Text('No donations to show.'),
+        for (final id in ids)
+          _HubBatchDonationCard(
+            key: PageStorageKey((scopeId, id)),
+            donationId: id,
+            donation: donationsById[id],
+            items: itemsByDonation[id] ?? const [],
+            itemsAvailable: itemsAvailable,
+            photosLoader: photosLoader,
+            urlResolver: urlResolver,
+            showDescriptions: showDescriptions,
+            showPhotoErrors: showPhotoErrors,
+          ),
+      ],
+    );
+  }
+}
+
+class _HubBatchDonationCard extends StatelessWidget {
+  final String? donationId;
+  final Map<String, dynamic>? donation;
+  final List<Map<String, dynamic>> items;
+  final bool itemsAvailable;
+  final Future<List<Map<String, dynamic>>> Function(String) photosLoader;
+  final Future<String> Function(String path)? urlResolver;
+  final bool showDescriptions;
+  final bool showPhotoErrors;
+
+  const _HubBatchDonationCard({
+    super.key,
+    required this.donationId,
+    required this.donation,
+    required this.items,
+    required this.itemsAvailable,
+    required this.photosLoader,
+    this.urlResolver,
+    required this.showDescriptions,
+    required this.showPhotoErrors,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final donation = this.donation;
+    final donationId = this.donationId;
+    final weight = donation?['total_weight_kg'] ?? donation?['weight_kg'];
+    final reference = donationReference(donationId);
+    final description = donation == null || !showDescriptions
+        ? null
+        : _donationDescription(donation);
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        title: Text(
+          donation?['title']?.toString() ?? 'Donation details unavailable',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (reference != null) Text(reference),
+            Text(
+              [
+                if (weight != null) '$weight kg',
+                if (itemsAvailable)
+                  '${items.length} ${items.length == 1 ? 'item' : 'items'}'
+                else
+                  'Items unavailable',
+              ].join(' · '),
+            ),
+          ],
+        ),
+        children: [
+          if (description != null) ...[
+            _DonationDescription(description),
+            const SizedBox(height: 12),
+          ],
+          if (donation != null && donationId != null && itemsAvailable)
+            _HubBatchDonationPhotos(
+              donationId: donationId,
+              items: items,
+              loader: photosLoader,
+              urlResolver: urlResolver,
+              showLoadErrors: showPhotoErrors,
+            ),
+          if (itemsAvailable) ...[
+            Text(
+              'Items in this donation (${items.length})',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            for (final item in items)
+              _DonationItemCard(item: item, urlResolver: urlResolver),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HubBatchDonationPhotos extends StatefulWidget {
+  final String donationId;
+  final List<Map<String, dynamic>> items;
+  final Future<List<Map<String, dynamic>>> Function(String) loader;
+  final Future<String> Function(String path)? urlResolver;
+  final bool showLoadErrors;
+
+  const _HubBatchDonationPhotos({
+    required this.donationId,
+    required this.items,
+    required this.loader,
+    this.urlResolver,
+    required this.showLoadErrors,
+  });
+
+  @override
+  State<_HubBatchDonationPhotos> createState() =>
+      _HubBatchDonationPhotosState();
+}
+
+class _HubBatchDonationPhotosState extends State<_HubBatchDonationPhotos> {
+  late final _photos = widget.loader(widget.donationId);
+  // Keep the carousel's scroll state separate from the tile's expansion state.
+  final _photoPageStorage = PageStorageBucket();
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<List<Map<String, dynamic>>>(
+        future: _photos,
+        builder: (context, snapshot) {
+          if (widget.showLoadErrors && snapshot.hasError) {
+            return Text(_claimPhotoReadError(snapshot.error!));
+          }
+          final rows = snapshot.data;
+          if (rows == null) return const SizedBox.shrink();
+          // The donation reader includes item images. Match the existing item
+          // metadata by ID and path so the gallery only shows donation photos.
+          final itemImageIds = widget.items
+              .map((item) => item['photo_image_id'])
+              .whereType<Object>()
+              .toSet();
+          final paths = DonationItemPhotoRules.legacyGalleryPaths(
+            rows
+                .where((row) => !itemImageIds.contains(row['image_id']))
+                .map((row) => row['storage_path']?.toString() ?? ''),
+            widget.items,
+          );
+          if (paths == null || paths.isEmpty) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: PageStorage(
+              bucket: _photoPageStorage,
+              child: DonationPhotoCarousel(
+                paths: paths,
+                urlResolver: widget.urlResolver,
+                showLoadErrors: widget.showLoadErrors,
+              ),
+            ),
+          );
+        },
+      );
+}
+
 class _DonationItemList extends StatelessWidget {
   final List<Map<String, dynamic>> items;
   final Map<String, String> donationTitles;
-  final Future<String> Function(String path)? urlResolver;
   const _DonationItemList({
     required this.items,
     this.donationTitles = const {},
-    this.urlResolver,
   });
 
   @override
@@ -5812,42 +6523,84 @@ class _DonationItemList extends StatelessWidget {
       ...{for (final item in items) '${item['donation_id']}'},
     ];
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final donationId in donationIds) ...[
           if (donationIds.length > 1)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.only(top: 12),
               child: Text(
-                donationTitles[donationId] ?? 'Donation',
+                [
+                  donationTitles[donationId] ?? 'Donation',
+                  ?donationReference(donationId),
+                ].join(' · '),
                 style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
           for (final item in items)
             if ('${item['donation_id']}' == donationId)
-              ListTile(
-                key: ValueKey('donation-item-${item['item_id']}'),
-                contentPadding: EdgeInsets.zero,
-                leading: switch (DonationItemPhotoRules.photoPath(item)) {
-                  final String path => _ItemPhotoThumbnail(
-                    path: path,
-                    urlResolver: urlResolver,
-                  ),
-                  _ => const _StoredImageThumbnail(),
-                },
-                title: Text(item['item_name']?.toString() ?? 'Donation item'),
-                subtitle: Text(
-                  [
-                    item['category_name']?.toString() ?? 'Item',
-                    'Qty ${item['quantity'] ?? '—'}',
-                    if (_itemConditionLabel(item['item_condition'])
-                        case final String condition)
-                      condition,
-                  ].join(' · '),
-                ),
-              ),
+              _DonationItemCard(item: item),
         ],
       ],
+    );
+  }
+}
+
+/// One donation item with labelled fields beside its photo.
+class _DonationItemCard extends StatelessWidget {
+  final Map<String, dynamic> item;
+  final Future<String> Function(String path)? urlResolver;
+  const _DonationItemCard({required this.item, this.urlResolver});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final unitWeight = num.tryParse('${item['unit_weight_kg']}');
+    return Container(
+      key: ValueKey('donation-item-${item['item_id']}'),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xffe2ebe6)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          switch (DonationItemPhotoRules.photoPath(item)) {
+            final String path => _ItemPhotoThumbnail(
+              path: path,
+              urlResolver: urlResolver,
+            ),
+            _ => const _StoredImageThumbnail(),
+          },
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item['item_name']?.toString() ?? 'Donation item',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DonationFactGrid(
+                  facts: {
+                    'Category': item['category_name']?.toString() ?? 'Item',
+                    'Quantity': '${item['quantity'] ?? '—'}',
+                    'Condition': _itemConditionValue(item['item_condition']),
+                    if (unitWeight != null && unitWeight > 0)
+                      'Unit weight': '$unitWeight kg',
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -5923,7 +6676,7 @@ class _DropOffWindowNotice extends StatelessWidget {
                   'cancelled in the app right now. Your items may already be with '
                   'the hub before the staff record them. If you are not coming, '
                   'you can cancel or choose again after the booking expires'
-                  '${reopensAt == null ? '' : ' at ${hub.hubCloseLabel(reopensAt)}'}.',
+                  '${reopensAt == null ? '' : ' at ${mytTimestamp(reopensAt)}'}.',
                 ),
               ),
             ],
@@ -6008,10 +6761,60 @@ class _DonorDetailActions extends StatelessWidget {
   );
 }
 
-class _StoredImageThumbnail extends StatelessWidget {
+class _StoredImageThumbnail extends StatefulWidget {
   final String? path;
   final Future<String> Function(String path)? urlResolver;
   const _StoredImageThumbnail({this.path, this.urlResolver});
+
+  @override
+  State<_StoredImageThumbnail> createState() => _StoredImageThumbnailState();
+}
+
+class _StoredImageThumbnailState extends State<_StoredImageThumbnail> {
+  late Future<String>? _signed = _sign();
+  bool _retried = false;
+
+  Future<String>? _sign() {
+    final path = widget.path;
+    if (path == null || path.isEmpty) return null;
+    return Future.sync(
+      () =>
+          widget.urlResolver?.call(path) ??
+          createDonationPhotoSignedUrl(
+            _db,
+            path,
+            surface: 'Donation thumbnail',
+          ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _StoredImageThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.urlResolver != widget.urlResolver) {
+      _retried = false;
+      _signed = _sign();
+    }
+  }
+
+  void _retryExpiredUrl(Object error) {
+    if (_retried ||
+        error is! NetworkImageLoadException ||
+        !const {400, 401, 403}.contains(error.statusCode)) {
+      return;
+    }
+    _retried = true;
+    final failed = _signed;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(failed, _signed)) {
+        final next = _sign();
+        setState(() {
+          _signed = next;
+        });
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -6025,15 +6828,22 @@ class _StoredImageThumbnail extends StatelessWidget {
       ),
       child: const Icon(Icons.inventory_2_outlined, color: Color(0xff2f806c)),
     );
-    if (path == null || path!.isEmpty) return placeholder();
+    if (_signed == null) return placeholder();
     return FutureBuilder<String>(
-      future:
-          urlResolver?.call(path!) ??
-          _db.storage
-              .from('geolock-donation-images')
-              .createSignedUrl(path!, 900),
+      future: _signed,
       builder: (context, snapshot) {
-        if (!snapshot.hasData || snapshot.hasError) return placeholder();
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const SizedBox.square(
+            dimension: size,
+            child: Center(
+              child: SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        }
+        if (snapshot.data?.isNotEmpty != true) return placeholder();
         return ClipRRect(
           borderRadius: BorderRadius.circular(10),
           child: Image.network(
@@ -6041,7 +6851,10 @@ class _StoredImageThumbnail extends StatelessWidget {
             width: size,
             height: size,
             fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => placeholder(),
+            errorBuilder: (_, error, _) {
+              _retryExpiredUrl(error);
+              return placeholder();
+            },
           ),
         );
       },
@@ -6395,7 +7208,7 @@ class _HubBatchDetailsPageState extends State<HubBatchDetailsPage> {
                   : [
                       StatusTimelineEvent(
                         title: 'Batch published',
-                        occurredAt: DateTime.tryParse(publishedAt.toString()),
+                        occurredAt: parseDisplayInstant(publishedAt),
                       ),
                     ],
               emptyMessage:

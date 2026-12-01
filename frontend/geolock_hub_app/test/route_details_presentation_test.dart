@@ -1,6 +1,7 @@
 // Offline presentation and protected-action gates only; no live Supabase calls.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolock_hub_app/ui/myt_timestamp.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:geolock_hub_app/routing/route_display_formatters.dart';
@@ -97,13 +98,19 @@ void main() {
   test('MYT handles day/year rollover and explicit non-UTC offsets', () {
     expect(
       routeMytTime('2026-10-28T16:51:13.945122Z'),
-      '29 Oct 2026, 00:51 MYT',
+      mytTimestamp('2026-10-28T16:51:00Z')!,
     );
-    expect(routeMytTime('2026-12-31T18:15:00Z'), '1 Jan 2027, 02:15 MYT');
-    expect(routeMytTime('2026-10-28T18:51:13+02:00'), '29 Oct 2026, 00:51 MYT');
+    expect(
+      routeMytTime('2026-12-31T18:15:00Z'),
+      mytTimestamp('2026-12-31T18:15:00Z')!,
+    );
+    expect(
+      routeMytTime('2026-10-28T18:51:13+02:00'),
+      mytTimestamp('2026-10-28T16:51:00Z')!,
+    );
     expect(
       routeMytTime(DateTime.utc(2026, 10, 28, 16, 51)),
-      '29 Oct 2026, 00:51 MYT',
+      mytTimestamp('2026-10-28T16:51:00Z')!,
     );
   });
   test('null and ambiguous times do not depend on the phone timezone', () {
@@ -148,14 +155,27 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final data = fixture();
+      final claims = activeClaimCards(data);
       final originalDeparture = data['departure_at'];
       final calls = <String>[];
       Set<Marker> markers = {};
       final repo = NgoRoutingRepository(
         identity: () => 'synthetic-ngo',
-        rpc: (name, _) async {
+        rpc: (name, params) async {
           calls.add(name);
-          if (name == 'get_my_claim_cards_v2') return activeClaimCards(data);
+          if (name == 'get_my_claim_cards_v2') return claims;
+          if (name == 'get_claimed_listing_detail') {
+            final index = claims.indexWhere(
+              (card) => card['claim_id'] == params['p_claim'],
+            );
+            expect(index, greaterThanOrEqualTo(0));
+            return {
+              'claim_id': params['p_claim'],
+              'listing_id': claims[index]['listing_id'],
+              'source_type': 'DIRECT_DONATION',
+              'donation_ids': ['a172c34$index-1623-469e-8b62-11487c2db902'],
+            };
+          }
           expect(name, 'get_my_authorized_route');
           return data;
         },
@@ -193,7 +213,7 @@ void main() {
         'Estimated duration',
         '44.41 min',
         'Planned departure',
-        '29 Oct 2026, 00:51 MYT',
+        mytTimestamp('2026-10-28T16:51:00Z')!,
         'Actual pickup start',
         'Not started',
       ]) {
@@ -202,10 +222,13 @@ void main() {
           findsOneWidget,
         );
       }
-      expect(find.textContaining('29 Oct 2026, 01:02 MYT'), findsOneWidget);
+      expect(
+        find.textContaining(mytTimestamp('2026-10-28T17:02:00Z')!),
+        findsOneWidget,
+      );
       expect(
         find.text('Road geometry unavailable - markers only.'),
-        findsOneWidget,
+        findsNothing,
       );
       expect(markers.length, 4);
       expect(
@@ -248,7 +271,12 @@ void main() {
       expect(find.byType(SelectableText), findsNothing);
       expect(data['departure_at'], originalDeparture);
       expect((data['stops'] as List).first['pickup_address'], originalAddress);
-      expect(calls, ['get_my_authorized_route', 'get_my_claim_cards_v2']);
+      expect(find.text('DN-A172C340'), findsOneWidget);
+      expect(calls, [
+        'get_my_authorized_route',
+        'get_my_claim_cards_v2',
+        ...List.filled(3, 'get_claimed_listing_detail'),
+      ]);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -281,7 +309,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('29 Oct 2026, 01:00 MYT'), findsOneWidget);
+      expect(find.text(mytTimestamp('2026-10-28T17:00:00Z')!), findsOneWidget);
       final button = tester.widget<FilledButton>(
         find.widgetWithText(FilledButton, 'Complete pickup').first,
       );
@@ -301,6 +329,72 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets(
+    'a started stop flagged SOURCE_STALE keeps Complete pickup and offers no removal',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      // The NEW KLSEL read for a just-started route before the projection fix:
+      // the dispatched stop is SOURCE_STALE while the backend still allows
+      // completion (can_complete true, can_detach false).
+      final data = fixture(start: false, complete: true);
+      data['route_status'] = 'IN_PROGRESS';
+      data['actual_started_at'] = '2026-10-28T17:00:01Z';
+      data['dispatch_block_reason'] = 'PREVIOUS_PICKUP_UNRESOLVED';
+      data['next_executable_task_id'] = 'task-1';
+      final stops = data['stops'] as List<Map<String, dynamic>>;
+      stops[0].addAll({
+        'source_type': 'HUB_BATCH',
+        'actual_started_at': '2026-10-28T17:00:01Z',
+        'projected_completion': '2026-10-28T17:20:00Z',
+        'lease_deadline': '2026-10-28T21:00:00Z',
+        'projected_feasible': false,
+        'projection_reason': 'SOURCE_STALE',
+        'can_detach': false,
+      });
+      for (final stop in stops.skip(1)) {
+        stop['task_status'] = 'PLANNED';
+      }
+      final repo = NgoRoutingRepository(
+        identity: () => 'synthetic-ngo',
+        rpc: (name, _) async {
+          if (name == 'get_my_claim_cards_v2') return activeClaimCards(data);
+          expect(name, 'get_my_authorized_route');
+          return data;
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: NgoRouteDetailPage(
+            routeId: 'synthetic-route',
+            repository: repo,
+            mapBuilder: (_) => const SizedBox(height: 40),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final warning = find.byKey(const Key('stop-infeasible-task-0'));
+      expect(warning, findsOneWidget);
+      final text = tester.widget<Text>(warning).data!;
+      expect(text, contains('changed after planning'));
+      expect(text, contains('complete the pickup'));
+      expect(text, isNot(contains('Remove it from the route')));
+      final complete = find.widgetWithText(FilledButton, 'Complete pickup');
+      expect(find.widgetWithText(Chip, 'Current pickup'), findsOneWidget);
+      expect(find.widgetWithText(Chip, 'Upcoming pickup'), findsNWidgets(2));
+      expect(find.text('Next pickup — blocked'), findsNothing);
+      expect(complete, findsNWidgets(3));
+      expect(tester.widget<FilledButton>(complete.first).onPressed, isNotNull);
+      for (final button in tester.widgetList<FilledButton>(complete).skip(1)) {
+        expect(button.onPressed, isNull);
+      }
+      expect(find.textContaining('Remove it from the route'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('route and stop details fit at 320 px with 120% text', (
     tester,
@@ -350,11 +444,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.widgetWithText(Chip, 'In progress'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Reconciliation needed'), 180);
     await tester.scrollUntilVisible(
-      find.byKey(const Key('dispatch-block-reason')),
+      find.byKey(const ValueKey('authorized-map-synthetic-route')),
       180,
     );
+    expect(find.text('Reconciliation needed'), findsNothing);
+    expect(find.byKey(const Key('dispatch-block-reason')), findsNothing);
     final action = find.byKey(const Key('view-reconciliation-task-0'));
     await tester.scrollUntilVisible(action, 240);
     await tester.pumpAndSettle();
@@ -389,6 +484,91 @@ void main() {
       find.text('Complete or resolve all pickups before closing this route.'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('multiple affected stops keep separate reconciliation notices', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final data = fixture(start: false)
+      ..['route_status'] = 'IN_PROGRESS'
+      ..['actual_started_at'] = '2026-10-28T16:51:13Z'
+      ..['dispatch_block_reason'] = 'PREVIOUS_PICKUP_UNRESOLVED'
+      ..['next_executable_task_id'] = 'task-2';
+    final stops = data['stops'] as List<Map<String, dynamic>>;
+    stops[0]
+      ..['task_status'] = 'DISPATCHED'
+      ..['needs_reconciliation'] = true;
+    stops[1]['deferred_for_reconciliation'] = true;
+    final repo = NgoRoutingRepository(
+      identity: () => 'synthetic-ngo',
+      rpc: (name, _) async => switch (name) {
+        'get_my_claim_cards_v2' => activeClaimCards(data),
+        'get_my_authorized_route' => data,
+        _ => fail('Unexpected RPC: $name'),
+      },
+    );
+    Set<Marker> markers = {};
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(1.2)),
+          child: child!,
+        ),
+        home: NgoRouteDetailPage(
+          routeId: 'synthetic-route',
+          repository: repo,
+          mapBuilder: (result) {
+            markers = result;
+            return const SizedBox(height: 40);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reconciliation needed'), findsNothing);
+    expect(markers, hasLength(4));
+    expect(
+      find.widgetWithText(Chip, 'Reconciliation required'),
+      findsNWidgets(2),
+    );
+    for (final (index, message) in [
+      (0, 'Resolve the handover before continuing this route.'),
+      (1, 'Skipped pickup. It stays assigned until reconciliation ends.'),
+    ]) {
+      final notice = find.byKey(Key('stop-reconciliation-task-$index'));
+      final action = find.descendant(
+        of: notice,
+        matching: find.widgetWithText(OutlinedButton, 'View Reconciliation'),
+      );
+      expect(
+        find.descendant(of: notice, matching: find.text(message)),
+        findsOneWidget,
+      );
+      expect(tester.widget<OutlinedButton>(action).onPressed, isNotNull);
+    }
+    expect(find.text('Next pickup — blocked'), findsOneWidget);
+    final complete = find.widgetWithText(FilledButton, 'Complete pickup');
+    expect(complete, findsNWidgets(3));
+    expect(
+      tester.widgetList<FilledButton>(complete).map((b) => b.onPressed),
+      everyElement(isNull),
+    );
+    final close = find.widgetWithText(
+      FilledButton,
+      'Confirm depot return and close route',
+    );
+    await tester.scrollUntilVisible(close, 240);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(close).onPressed, isNull);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

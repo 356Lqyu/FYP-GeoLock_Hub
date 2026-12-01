@@ -261,6 +261,7 @@ void main() {
                   'title': 'Pantry donation',
                   'total_weight_kg': 12,
                   'donation_status': 'AVAILABLE',
+                  'donation_description': 'A mix of pantry supplies.',
                   'primary_image_path': images.isEmpty ? null : images.first,
                 },
               ],
@@ -283,13 +284,45 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final overview = find.byKey(const Key('ngo-donation-overview'));
+      expect(overview, findsOneWidget);
+      expect(find.text('Pantry donation'), findsOneWidget);
+      expect(find.text('Total weight'), findsOneWidget);
+      expect(find.text('12 kg'), findsOneWidget);
+      expect(find.text('A mix of pantry supplies.'), findsOneWidget);
+      expect(find.textContaining('Routing:'), findsNothing);
+      expect(find.textContaining('A listing appears only'), findsNothing);
+      expect(
+        tester.getBottomLeft(overview).dy,
+        lessThan(tester.getTopLeft(find.text('Items (2)')).dy),
+      );
       expect(find.text('Items (2)'), findsOneWidget);
       expect(find.text('Rice'), findsOneWidget);
       expect(find.text('Notebooks'), findsOneWidget);
-      expect(
-        find.text('Household Essentials · Qty 2 · Good condition'),
-        findsOneWidget,
+      // Each item shows labelled fields instead of one "·"-joined line.
+      final notebooks = find.byKey(
+        const ValueKey('donation-item-donation-a-item-2'),
       );
+      expect(notebooks, findsOneWidget);
+      for (final text in [
+        'Notebooks',
+        'Category',
+        'Household Essentials',
+        'Quantity',
+        '2',
+        'Condition',
+        'Good',
+        'Unit weight',
+        '1.5 kg',
+      ]) {
+        expect(
+          find.descendant(of: notebooks, matching: find.text(text)),
+          findsOneWidget,
+          reason: text,
+        );
+      }
+      expect(find.textContaining('· Qty'), findsNothing);
+      expect(find.text('Category'), findsNWidgets(2));
       expect(itemPhotoThumbnails, findsOneWidget);
       expect(find.byType(DonationPhotoCarousel), findsNothing);
     });
@@ -307,6 +340,227 @@ void main() {
             .paths,
         contains('legacy/one.jpg'),
       );
+    });
+  });
+
+  group('NGO hub batch listing details', () {
+    const a = 'aaaaaaaa-0000-0000-0000-000000000000';
+    const b = 'bbbbbbbb-0000-0000-0000-000000000000';
+    const listing = {
+      'listing_id': 'batch-listing',
+      'batch_id': 'cccccccc-0000-0000-0000-000000000000',
+      'source_type': 'HUB_BATCH',
+      'routing_status': 'READY',
+      'title': 'Community Hub Batch',
+      'listing_weight_kg': 15,
+      'distance_m': 1800,
+      'primary_image_path': 'batch/cover.jpg',
+    };
+
+    Widget page({
+      bool twoDonations = false,
+      List<Map<String, dynamic>>? items,
+      Future<List<Map<String, dynamic>>> Function(String)? photosLoader,
+      Future<String> Function(String)? photoUrlResolver,
+      double textScale = 1,
+    }) => MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: NgoListingDetailsPage(
+        listing: listing,
+        identity: () => 'ngo-a',
+        routingLoader: () async => true,
+        listingsLoader: () async => [listing],
+        detailsLoader: () async => {
+          'images': [
+            {'storage_path': 'batch/cover.jpg'},
+          ],
+          'items': items,
+          'constituents': [
+            {
+              'donation_id': a,
+              'title': 'Pantry essentials',
+              'total_weight_kg': 11,
+              'donation_description': 'Sealed food and pantry supplies.',
+            },
+            if (twoDonations)
+              {
+                'donation_id': b,
+                'title': 'School supplies',
+                'total_weight_kg': 4,
+                'donation_description': 'Packed for school pickup.',
+              },
+          ],
+          'listing_discovered_available': true,
+          'progress_status': 'PUBLISHED',
+        },
+        donationPhotosLoader: photosLoader ?? (_) async => [],
+        photoUrlResolver: photoUrlResolver,
+      ),
+    );
+
+    Finder card(String title) => find.ancestor(
+      of: find.text(title),
+      matching: find.byType(ExpansionTile),
+    );
+
+    Finder inside(String title, Finder content) =>
+        find.descendant(of: card(title), matching: content);
+
+    Future<void> toggle(WidgetTester tester, String title) async {
+      await tester.ensureVisible(find.text(title));
+      await tester.pump();
+      await tester.tap(find.text(title));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('one donation groups multiple items under one header', (
+      tester,
+    ) async {
+      tallScreen(tester);
+      await tester.pumpWidget(
+        page(items: [itemRow(a, 1, 'Rice'), itemRow(a, 2, 'Beans')]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Donation overview'), findsOneWidget);
+      expect(find.text('Community Hub Batch'), findsOneWidget);
+      expect(find.text('Published'), findsOneWidget);
+      expect(find.text('15 kg'), findsOneWidget);
+      expect(find.text('Pickup type'), findsOneWidget);
+      expect(find.text('Road distance'), findsOneWidget);
+      expect(find.text('HB-CCCCCCCC'), findsOneWidget);
+      expect(find.text('Donations in this batch (1)'), findsOneWidget);
+      expect(find.text('DN-AAAAAAAA'), findsOneWidget);
+      expect(find.text('11 kg · 2 items'), findsOneWidget);
+      expect(find.text('Rice'), findsNothing);
+      expect(find.text('Sealed food and pantry supplies.'), findsNothing);
+
+      await toggle(tester, 'Pantry essentials');
+      expect(find.text('Items in this donation (2)'), findsOneWidget);
+      expect(find.text('Sealed food and pantry supplies.'), findsOneWidget);
+      expect(find.text('Items (2)'), findsNothing);
+      expect(find.text('Pantry essentials'), findsOneWidget);
+      expect(find.text('DN-AAAAAAAA'), findsOneWidget);
+      expect(find.text('Rice'), findsOneWidget);
+      expect(find.text('Beans'), findsOneWidget);
+      expect(find.text('1.5 kg'), findsNWidgets(2));
+      expect(find.byType(DonationPhotoCarousel), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Claim listing'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+    });
+
+    testWidgets('multiple donations expand independently and keep item and '
+        'photo ownership at 320 px', (tester) async {
+      tester.view.physicalSize = const Size(320, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final photoRequests = <String>[];
+      final signedPaths = <String>{};
+      Widget build(double scale) => page(
+        twoDonations: true,
+        textScale: scale,
+        items: [
+          itemRow(b, 1, 'Exercise books'),
+          itemRow(a, 1, 'Unopened long-grain rice', photo: 'a/item.jpg'),
+          itemRow(a, 2, 'Beans'),
+        ],
+        photosLoader: (id) async {
+          photoRequests.add(id);
+          if (id == b) return [];
+          return [
+            {'image_id': 'a-donation', 'storage_path': 'a/donation.jpg'},
+            {'image_id': 'img-$a-1', 'storage_path': 'a/item-alias.jpg'},
+            {'storage_path': 'a/item.jpg'},
+          ];
+        },
+        photoUrlResolver: (path) async {
+          signedPaths.add(path);
+          throw const StorageException('offline', statusCode: '503');
+        },
+      );
+      await tester.pumpWidget(build(1));
+      await tester.pumpAndSettle();
+      expect(find.text('Donations in this batch (2)'), findsOneWidget);
+      expect(find.text('DN-BBBBBBBB'), findsOneWidget);
+      expect(find.text('4 kg · 1 item'), findsOneWidget);
+      expect(photoRequests, isEmpty);
+
+      await toggle(tester, 'Pantry essentials');
+      await toggle(tester, 'School supplies');
+      expect(photoRequests, [a, b]);
+      expect(find.text('Items in this donation (2)'), findsOneWidget);
+      expect(find.text('Items in this donation (1)'), findsOneWidget);
+      expect(inside('Pantry essentials', find.text('Beans')), findsOneWidget);
+      expect(
+        inside('Pantry essentials', find.text('Exercise books')),
+        findsNothing,
+      );
+      expect(
+        inside('School supplies', find.text('Exercise books')),
+        findsOneWidget,
+      );
+      expect(inside('School supplies', find.text('Beans')), findsNothing);
+      expect(
+        tester
+            .widget<DonationPhotoCarousel>(find.byType(DonationPhotoCarousel))
+            .paths,
+        ['a/donation.jpg'],
+      );
+      expect(
+        inside('School supplies', find.byType(DonationPhotoCarousel)),
+        findsNothing,
+      );
+      expect(signedPaths, {'a/donation.jpg', 'a/item.jpg'});
+      expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
+      expect(itemPhotoThumbnails, findsOneWidget);
+      expect(
+        find.descendant(
+          of: itemPhotoThumbnails,
+          matching: find.byIcon(Icons.inventory_2_outlined),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(build(1.2));
+      await tester.pumpAndSettle();
+      expect(photoRequests, [a, b]);
+      expect(find.text('Beans'), findsOneWidget);
+      expect(find.text('Exercise books'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await toggle(tester, 'Pantry essentials');
+      expect(find.text('Beans'), findsNothing);
+      expect(find.text('Exercise books'), findsOneWidget);
+    });
+
+    testWidgets('unavailable item metadata keeps the donation visible and '
+        'does not show an unclassified gallery', (tester) async {
+      tallScreen(tester);
+      var photoRequests = 0;
+      await tester.pumpWidget(
+        page(
+          photosLoader: (_) async {
+            photoRequests++;
+            return [];
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await toggle(tester, 'Pantry essentials');
+      expect(find.text('Sealed food and pantry supplies.'), findsOneWidget);
+      expect(find.text('11 kg · Items unavailable'), findsOneWidget);
+      expect(find.byType(DonationPhotoCarousel), findsNothing);
+      expect(photoRequests, 0);
     });
   });
 
@@ -354,7 +608,7 @@ void main() {
       },
     );
 
-    testWidgets('batch claim keeps the hub batch photo and groups items', (
+    testWidgets('batch claim groups item thumbnails under their donation', (
       tester,
     ) async {
       final reader = ItemPhotoClaimReader(
@@ -368,20 +622,48 @@ void main() {
         ],
       );
       await open(tester, reader);
-      await tester.scrollUntilVisible(
-        find.text('Items (5)'),
-        300,
-        scrollable: find.byType(Scrollable).first,
+      expect(find.text('Donations in this batch (2)'), findsOneWidget);
+      expect(find.text('Donation photos and summary'), findsNothing);
+      expect(find.text('Whole donations in this batch'), findsNothing);
+      expect(find.text('Items (5)'), findsNothing);
+      expect(find.text('5 kg · 3 items'), findsOneWidget);
+      expect(find.text('5 kg · 2 items'), findsOneWidget);
+      expect(itemPhotoThumbnails, findsNothing);
+      expect(reader.calls, isNot(contains('get_donation_images')));
+
+      final a = find.text('Title of donation-a');
+      final b = find.text('Title of donation-b');
+      for (final title in [a, b]) {
+        await tester.ensureVisible(title);
+        await tester.pump();
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+      }
+      final first = find.ancestor(of: a, matching: find.byType(ExpansionTile));
+      final second = find.ancestor(of: b, matching: find.byType(ExpansionTile));
+      expect(
+        find.descendant(of: first, matching: find.text('Rice')),
+        findsOneWidget,
       );
-      final carousel = tester.widget<DonationPhotoCarousel>(
-        find.byType(DonationPhotoCarousel),
+      expect(
+        find.descendant(of: first, matching: find.text('Soap')),
+        findsNothing,
       );
-      expect(carousel.paths, ['batch/cover.jpg']);
-      expect(find.text('Title of donation-a'), findsWidgets);
-      expect(find.text('Title of donation-b'), findsWidgets);
+      expect(
+        find.descendant(of: second, matching: find.text('Soap')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: second, matching: find.text('Rice')),
+        findsNothing,
+      );
+      expect(find.text('Items in this donation (3)'), findsOneWidget);
+      expect(find.text('Items in this donation (2)'), findsOneWidget);
+      expect(itemPhotoThumbnails, findsNWidgets(4));
+      expect(find.byType(DonationPhotoCarousel), findsNothing);
     });
 
-    testWidgets('a failed item read keeps the existing gallery', (
+    testWidgets('a failed item read shows unavailable without a cover', (
       tester,
     ) async {
       final reader = ItemPhotoClaimReader(
@@ -389,17 +671,13 @@ void main() {
       );
       await open(tester, reader);
       await tester.scrollUntilVisible(
-        find.byType(DonationPhotoCarousel),
+        find.text('Items unavailable'),
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(
-        tester
-            .widget<DonationPhotoCarousel>(find.byType(DonationPhotoCarousel))
-            .paths,
-        containsAll(['donation-a/item-2.jpg', 'donation-a/item-3.jpg']),
-      );
-      expect(find.textContaining('Items ('), findsNothing);
+      expect(find.text('Items unavailable'), findsOneWidget);
+      expect(find.byType(DonationPhotoCarousel), findsNothing);
+      expect(reader.calls, isNot(contains('get_donation_images')));
     });
   });
 

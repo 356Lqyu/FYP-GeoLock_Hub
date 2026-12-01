@@ -82,7 +82,9 @@ class _LocationPickerPageState extends State<LocationPickerPage> {
     try {
       final result = await _roadCheck(selection.latitude, selection.longitude);
       if (!mounted || request != _roadRequest) return;
-      setState(() => _road = result);
+      setState(
+        () => _road = result.forPoint(selection.latitude, selection.longitude),
+      );
     } catch (error) {
       if (!mounted || request != _roadRequest) return;
       setState(
@@ -191,9 +193,9 @@ class _LocationPickerPageState extends State<LocationPickerPage> {
         'Road access confirmed · ${road.summary}',
       ),
       final road => (
-        Icons.block,
+        road.outsideServiceArea ? Icons.wrong_location_outlined : Icons.block,
         scheme.error,
-        '${road.summary}. Move the pin next to a road a vehicle can reach.',
+        road.summary,
       ),
     };
     return Row(
@@ -226,6 +228,7 @@ class _LocationPickerPageState extends State<LocationPickerPage> {
     LocationSelectionMethod.currentLocation => 'Current GPS location',
     LocationSelectionMethod.addressSearch => 'Address search',
     LocationSelectionMethod.mapPin => 'Map pin',
+    LocationSelectionMethod.savedAddress => 'Saved address',
     null => 'Choose a location',
   };
 

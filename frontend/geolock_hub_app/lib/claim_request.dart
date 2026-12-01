@@ -30,6 +30,20 @@ bool isConfirmedClaimFailure(Map<String, dynamic> result) =>
 
 String claimRequestPrefix(String ngoId) => 'geolock_claim_request_${ngoId}_';
 
+/// claim_listing refused the claim because no permitted pickup can finish before
+/// the claim lease would expire (outcome INELIGIBLE). The listing stays available.
+const pickupWindowUnavailableReason = 'PICKUP_WINDOW_UNAVAILABLE';
+
+const pickupWindowUnavailableTitle = 'Pickup not available yet';
+
+/// The refusal text for a household (direct) or community-hub (batch) listing.
+String pickupWindowUnavailableMessage(String? sourceType) =>
+    sourceType == 'HUB_BATCH'
+    ? 'This community hub is not available for pickup within the current '
+          'claim period. Please try claiming closer to its operating hours.'
+    : 'This household pickup cannot finish within the permitted hours before '
+          'the claim would expire. Try claiming closer to pickup hours.';
+
 String claimRejectionMessage(String? reason) => switch (reason) {
   'CLAIM_CONFLICT' => 'This listing is no longer available to claim.',
   'LISTING_EXPIRED' => 'This listing has expired.',
@@ -43,6 +57,9 @@ String claimRejectionMessage(String? reason) => switch (reason) {
   'BATCH_NOT_PUBLISHED' => 'This hub batch is no longer published.',
   'DONATION_SET_NOT_READY' =>
     'The donations in this listing are no longer ready.',
+  pickupWindowUnavailableReason =>
+    'No permitted pickup time fits within the claim period. Try again closer '
+        'to pickup hours.',
   'UNAUTHENTICATED' => 'Sign in again to claim this listing.',
   'ACTIVE_NGO_ONLY' =>
     'An active NGO account is required to claim this listing.',

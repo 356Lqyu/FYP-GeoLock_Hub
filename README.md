@@ -136,6 +136,23 @@ The planner (port 8787) builds routes with FCFS, Nearest Neighbour and CP-SAT. T
 (port 8788) is a separate process that rechecks the CP-SAT proposal from the database before
 the app shows it. Details are in [`backend/routing/README.md`](backend/routing/README.md).
 
+### Household pickup hours
+
+Routing policy v4 allows Direct Household Pickup from **09:00 to 21:00 MYT**.
+The full 10-minute service must fit, so 20:50 is the latest possible service
+start. Travel, donor availability, listing expiry or the lease can require an
+earlier start. Community Hub Collection continues to use each hub's registered
+hours and 15-minute service time. The six-hour claim lease and the 15-minute
+dispatch margin still apply.
+
+For an approved rollout, update both workers before applying the
+[household pickup migration](supabase/migrations/20261130140000_household_pickup_2100.sql).
+New claims and snapshots then use v4. Existing snapshots and routes use their
+captured policy, so v3 retains 18:00 and v1/v2 keep their original behavior.
+Flutter reads the active rule from the routing overview. If v4 has been used
+and activation needs to be reversed, publish a new active policy using v3
+settings and keep support for both rules so v4 snapshots remain readable.
+
 **Setup, once per laptop:**
 ```powershell
 Set-Location <path-to-your-clone>      # the folder that contains this README

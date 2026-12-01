@@ -150,8 +150,8 @@ ReconciliationSummary reconciliationSummary(
 /// Chip label for one stop on an authorized route. Order matters: the most
 /// specific backend evidence wins. [claimStatus] and [leaseIsExpired] come from
 /// the NGO's own claim card for that stop, when it was read successfully.
-/// [blockedNextTaskId] is the route's `next_executable_task_id` only when the
-/// backend reports `PREVIOUS_PICKUP_UNRESOLVED`.
+/// [blockedNextTaskId] identifies the next stop when the current pickup has a
+/// confirmed recovery or reconciliation issue. Normal sequencing is upcoming.
 String routeStopLabel(
   Map<String, dynamic> stop, {
   required String? routeStatus,
@@ -181,8 +181,6 @@ String routeStopLabel(
         ? 'Current pickup'
         : 'Next pickup — not started';
   }
-  // The backend's next executable stop while an unresolved earlier pickup
-  // blocks dispatch (PREVIOUS_PICKUP_UNRESOLVED from check_remaining).
   if (blockedNextTaskId != null && stop['task_id'] == blockedNextTaskId) {
     return 'Next pickup — blocked';
   }
@@ -201,12 +199,19 @@ bool stopHasOpenReconciliation(Map<String, dynamic> stop) =>
         stop['deferred_for_reconciliation'] == true);
 
 /// Notice body for a stop with an opened reconciliation case.
-String stopReconciliationMessage(Map<String, dynamic> stop) {
+String stopReconciliationMessage(
+  Map<String, dynamic> stop, {
+  required bool leaseExpired,
+}) {
   if (stop['deferred_for_reconciliation'] == true) {
-    return 'This pickup was skipped and stays assigned until its reconciliation is resolved.';
+    return 'Skipped pickup. It stays assigned until reconciliation ends.';
   }
   if (stop['task_status'] == 'DISPATCHED') {
-    return "This pickup's lease expired after dispatch. The pickup must be resolved before the route can continue.";
+    return leaseExpired
+        ? 'The claim expired during pickup. Resolve the handover before continuing this route.'
+        : 'Resolve the handover before continuing this route.';
   }
-  return "This pickup's lease expired and it could not be released safely. It must be resolved through reconciliation.";
+  return leaseExpired
+      ? 'This claim expired and could not be released safely.'
+      : 'Review the handover for this pickup.';
 }

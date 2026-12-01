@@ -46,11 +46,18 @@ void main() {
         var mapBuilds = 0;
         final repository = NgoRoutingRepository(
           identity: () => 'synthetic-ngo',
-          rpc: (name, _) async {
+          rpc: (name, params) async {
             calls.add(name);
             if (name == 'get_my_authorized_route') return data;
             if (name == 'get_my_claim_cards_v2') {
               return fixtures.activeClaimCards(data);
+            }
+            if (active && name == 'get_claimed_listing_detail') {
+              expect(
+                params['p_claim'],
+                isIn(['claim-0', 'claim-1', 'claim-2']),
+              );
+              return {};
             }
             fail('Unexpected RPC from presentation: $name');
           },
@@ -78,7 +85,7 @@ void main() {
         expect(mapBuilds, active ? greaterThan(0) : 0);
         expect(
           find.text('Road geometry unavailable - markers only.'),
-          active ? findsOneWidget : findsNothing,
+          findsNothing,
         );
         for (final title in ['1. Test 10', '2. test c', '3. Test 42']) {
           expect(find.text(title), findsOneWidget);
@@ -109,7 +116,11 @@ void main() {
             findsOneWidget,
           );
         }
-        expect(calls, ['get_my_authorized_route', 'get_my_claim_cards_v2']);
+        expect(calls, [
+          'get_my_authorized_route',
+          'get_my_claim_cards_v2',
+          if (active) ...List.filled(3, 'get_claimed_listing_detail'),
+        ]);
         expect(
           jsonEncode(data),
           original,
@@ -129,10 +140,18 @@ void main() {
         final calls = <String>[];
         final repository = NgoRoutingRepository(
           identity: () => 'synthetic-ngo',
-          rpc: (name, _) async {
+          rpc: (name, params) async {
             calls.add(name);
             if (name == 'get_my_claim_cards_v2') {
               return fixtures.activeClaimCards(data);
+            }
+            if (name == 'get_claimed_listing_detail') {
+              expect(data['authorization_confirmed'], isTrue);
+              expect(
+                params['p_claim'],
+                isIn(['claim-0', 'claim-1', 'claim-2']),
+              );
+              return {};
             }
             expect(name, 'get_my_authorized_route');
             return data;
@@ -167,6 +186,7 @@ void main() {
         expect(calls, [
           'get_my_authorized_route',
           'get_my_claim_cards_v2',
+          ...List.filled(3, 'get_claimed_listing_detail'),
           'get_my_authorized_route',
           'get_my_claim_cards_v2',
         ]);

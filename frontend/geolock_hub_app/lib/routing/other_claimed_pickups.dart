@@ -42,20 +42,18 @@ List<ClaimCard> otherClaimedPickups({
       .toList(growable: false);
 }
 
-/// General guidance only: the claim-card RPC returns no exclusion reason, so
-/// this never states why a specific pickup was excluded.
-String otherClaimedPickupNote(ClaimCard card) {
-  final rule = switch (card.sourceType) {
-    'DIRECT_DONATION' =>
-      'Household pickups must finish between 09:00 and 18:00 MYT.',
-    'HUB_BATCH' =>
-      "Hub batch pickups must finish within the hub's operating hours.",
-    _ => 'Pickups must finish within their permitted pickup hours.',
-  };
-  return '$rule Route planning looks four hours ahead, so this pickup may '
-      'become plannable later. Lease time, claim, listing or donation checks '
-      'can also prevent planning; the exact reason is not shown here.';
-}
+/// General pickup hours. The claim-card read provides neither the exact hub
+/// window nor a reason why an individual pickup was excluded.
+String otherClaimedPickupHours(ClaimCard card, Object? pickupTimeRule) =>
+    switch (card.sourceType) {
+      'DIRECT_DONATION' => switch (pickupTimeRule) {
+        'HUB_OPERATING_HOURS_DIRECT_0900_1800' => '09:00–18:00 MYT',
+        'HUB_OPERATING_HOURS_DIRECT_0900_2100' => '09:00–21:00 MYT',
+        _ => 'Check pickup availability',
+      },
+      'HUB_BATCH' => 'Hub operating hours',
+      _ => 'Unavailable',
+    };
 
 String otherClaimedPickupType(ClaimCard card) => switch (card.sourceType) {
   'DIRECT_DONATION' => 'Household pickup',

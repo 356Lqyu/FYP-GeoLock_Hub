@@ -6,17 +6,113 @@ import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
 import 'package:geolock_hub_app/routing/ngo_routing_repository.dart';
 import 'package:geolock_hub_app/routing/routing_diagnostics_page.dart';
 import 'package:geolock_hub_app/routing/routing_worker_client.dart';
-import 'package:geolock_hub_app/ui/geolock_role_style.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  for (final pending in [false, true]) {
+    for (final offline in [false, true]) {
+      testWidgets(
+        'one support entry with pending=$pending and offline=$offline',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(320, 900));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          if (pending) {
+            SharedPreferences.setMockInitialValues({
+              'ngo_planning_request_synthetic-ngo':
+                  '{"status":"pending","request_id":"saved","snapshot_id":"snapshot"}',
+            });
+          }
+          var unavailable = offline;
+          var checks = 0;
+          final repo = NgoRoutingRepository(
+            identity: () => 'synthetic-ngo',
+            rpc: (name, _) async => switch (name) {
+              'list_my_vehicles' => {'vehicles': []},
+              'get_my_claim_cards_v2' => [],
+              'get_my_routing_overview' => {
+                'contract': 'geolock.ngo-routing.v1',
+                'ngo_id': 'synthetic-ngo',
+                'policy_id': 'policy',
+                'authorization_enforced': true,
+                'eligible_tasks': [],
+                'routes': [],
+              },
+              _ => fail('Unexpected RPC: $name'),
+            },
+            planner: (_) async => fail('Read-only refresh must not plan'),
+            plannerReady: () async {
+              checks++;
+              if (unavailable) throw StateError('Planner offline');
+            },
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(1.3)),
+                child: child!,
+              ),
+              home: NgoRoutesPage(repository: repo),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final banner = find.byKey(const Key('route-status-banner'));
+          final title = switch ((offline, pending)) {
+            (true, true) => 'Planner unavailable · route request pending',
+            (true, false) => 'Route planner unavailable',
+            (false, true) => 'Route request pending',
+            _ => null,
+          };
+          expect(banner, title == null ? findsNothing : findsOneWidget);
+          if (title != null) {
+            expect(find.text(title), findsOneWidget);
+            final action = find.byKey(const Key('route-status-support'));
+            final box = tester.getRect(banner);
+            final button = tester.getRect(action);
+            expect(box.right - button.right, lessThanOrEqualTo(20));
+            expect(box.bottom - button.bottom, lessThanOrEqualTo(20));
+            expect(
+              button.top,
+              greaterThan(tester.getBottomLeft(find.text(title)).dy),
+            );
+            expect(button.height, greaterThanOrEqualTo(48));
+            expect(
+              tester.getBottomLeft(banner).dy,
+              lessThan(tester.getTopLeft(find.text('Vehicles')).dy),
+            );
+          }
+          expect(find.byTooltip('Route support'), findsOneWidget);
+          if (offline) {
+            unavailable = false;
+            await tester.tap(find.byTooltip('Refresh routes'));
+            await tester.pumpAndSettle();
+            expect(checks, 2);
+            expect(banner, pending ? findsOneWidget : findsNothing);
+            expect(
+              find.text('Route request pending'),
+              pending ? findsOneWidget : findsNothing,
+            );
+          }
+          if (pending) {
+            expect((await repo.pendingPlanning())['request_id'], 'saved');
+            final generate = find.byKey(const Key('generate-route'));
+            expect(tester.widget<FilledButton>(generate).onPressed, isNull);
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
   testWidgets(
-    'planner warning owns the support action and refresh stays separate',
+    'planner banner takes priority and clears after a successful support check',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(320, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       var overviewReads = 0;
+      var plannerOffline = true;
       final repo = NgoRoutingRepository(
         identity: () => 'synthetic-ngo',
         rpc: (name, _) async {
@@ -36,11 +132,15 @@ void main() {
           fail('Unexpected RPC: $name');
         },
         planner: (_) async => fail('No planning expected'),
-        plannerReady: () async => throw RoutingRequestFailure(
-          'Synthetic timeout',
-          code: 'PLANNER_HEALTH_TIMEOUT',
-          phase: 'planner_health',
-        ),
+        plannerReady: () async {
+          if (plannerOffline) {
+            throw RoutingRequestFailure(
+              'Synthetic timeout',
+              code: 'PLANNER_HEALTH_TIMEOUT',
+              phase: 'planner_health',
+            );
+          }
+        },
       );
       await tester.pumpWidget(
         MaterialApp(
@@ -54,31 +154,41 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final warning = find.byKey(const Key('planner-connection-warning'));
+      final notice = find.byKey(const Key('route-status-banner'));
       final refresh = find.byKey(const Key('routes-refresh-notice'));
-      final support = find.byKey(const Key('planning-route-support'));
-      expect(tester.widget<GeoNoticeCard>(warning).tone, GeoTone.warning);
-      expect(find.descendant(of: warning, matching: support), findsOneWidget);
-      expect(support, findsOneWidget);
+      final support = find.byKey(const Key('route-status-support'));
+      expect(notice, findsOneWidget);
+      expect(find.text('Route planner unavailable'), findsOneWidget);
+      expect(
+        find.text(
+          'The planner is temporarily unavailable. Please try again later.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: notice, matching: support), findsOneWidget);
       expect(refresh, findsNothing);
+      expect(
+        tester.getBottomLeft(notice).dy,
+        lessThan(tester.getTopLeft(find.text('Vehicles')).dy),
+      );
 
       await tester.pump(const Duration(seconds: 31));
-      expect(tester.widget<GeoNoticeCard>(refresh).tone, GeoTone.info);
-      final refreshButton = find.descendant(
-        of: refresh,
-        matching: find.text('Refresh routes'),
-      );
-      await tester.ensureVisible(refreshButton);
-      await tester.pumpAndSettle();
-      await tester.tap(refreshButton);
-      await tester.pumpAndSettle();
-      expect(overviewReads, 2);
+      expect(notice, findsOneWidget);
+      expect(find.text('Route planner unavailable'), findsOneWidget);
+      expect(find.text('Route status needs refresh'), findsNothing);
       expect(refresh, findsNothing);
       await tester.ensureVisible(support);
       await tester.tap(support);
       await tester.pumpAndSettle();
       expect(find.text('Route support'), findsOneWidget);
       expect(find.text('Check connection'), findsOneWidget);
+      plannerOffline = false;
+      await tester.tap(find.text('Check connection'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(overviewReads, 2);
+      expect(notice, findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

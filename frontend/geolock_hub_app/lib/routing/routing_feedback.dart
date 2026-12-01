@@ -32,15 +32,15 @@ String? routingFailureMessage(String? code) => switch (code) {
   'RESERVED_TASK_REQUIRES_RECONCILIATION' ||
   'STARTED_ROUTE_REQUIRES_RECONCILIATION' ||
   'RECONCILIATION_REQUIRED' =>
-    'This pickup requires reconciliation. Keep the existing route and contact the coordinator.',
+    'This pickup requires reconciliation. Keep the existing route and review the handover.',
   'VALIDATED_FEASIBLE_PLAN_REQUIRED' ||
   'AUTHORIZATION_RECEIPT_CONFLICT' ||
   'REQUEST_CONFLICT' =>
     'Route authorization was not confirmed. Preserve the saved request and check its outcome.',
   'COMBINED_WORKFLOW_DISABLED' =>
-    'Automatic route authorization is not enabled by the coordinator. No new planning request was sent.',
+    'Automatic route authorization is disabled. No new planning request was sent.',
   'AUTOMATIC_AUTHORIZATION_CONTRACT_UNAVAILABLE' =>
-    'Automatic route authorization is unavailable. Review the saved request with the coordinator.',
+    'Automatic route authorization is unavailable. Review the saved request in Route Support.',
   'CANDIDATE_DEADLINE_PASSED' =>
     'A claim in this route no longer has enough time left for its pickup. Nothing was reserved; generate a new route.',
   'STOP_LEASE_INSUFFICIENT' =>
@@ -56,7 +56,7 @@ String? routingFailureMessage(String? code) => switch (code) {
   'LEASE_EXPIRED_RECOVERY_REQUIRED' =>
     'This claim has expired. It will be released automatically by recovery; refresh shortly.',
   'DETACH_REQUIRES_PER_TASK_POLICY' =>
-    'This older route cannot remove individual pickups. Follow the route or contact the coordinator.',
+    'This older route cannot remove individual pickups. Review the route before continuing.',
   'ROUTE_NOT_ACTIVE' || 'STOP_NOT_ON_ROUTE' =>
     'This route or pickup is no longer active. Refresh your routes.',
   'STOP_DETACH_OUTCOME_UNKNOWN' =>
@@ -89,7 +89,7 @@ String claimLeaseMessage(
   }
   if (claim['claim_status'] == 'RECONCILIATION_REQUIRED' ||
       claim['lease_status'] == 'RECONCILIATION_REQUIRED') {
-    return 'Reconciliation required. Contact the coordinator; do not start another route.';
+    return 'Reconciliation required. Review the handover before planning again.';
   }
   final serverNow = DateTime.tryParse('${claim['server_now'] ?? ''}');
   final expiry = DateTime.tryParse('${claim['lease_expires_at'] ?? ''}');
@@ -130,7 +130,7 @@ String routeOperationMessage(Map<String, dynamic> operation) {
 /// Phase 2: why a generated route must be started by its deadline.
 String? deadlineReasonLabel(Object? reason) => switch (reason) {
   'LEASE' => 'Limited by a claim deadline in this route.',
-  'SERVICE_WINDOW' => 'Limited by a donor pickup window in this route.',
+  'SERVICE_WINDOW' => 'Limited by an allowed pickup window in this route.',
   'HORIZON' => 'Limited by the 240-minute route limit.',
   _ => null,
 };
@@ -139,7 +139,7 @@ String deadlineExpiredMessage(Object? reason) => switch (reason) {
   'LEASE' =>
     'A claim in this route no longer has enough time left. Generate a new route.',
   'SERVICE_WINDOW' =>
-    'A donor pickup window in this route has closed. Generate a new route.',
+    'An allowed pickup window in this route has closed. Generate a new route.',
   'HORIZON' =>
     'This route would no longer finish within the route limit. Generate a new route.',
   _ => 'This generated route expired. Generate a new route to continue.',
@@ -239,17 +239,41 @@ String? proposalExpiredReason({
     return "Confirmed by the database: the first pickup's claim lease or pickup window no longer allows it.";
   }
   if (reason == 'SERVICE_WINDOW') {
-    return 'Confirmed by the database: a donor pickup window has closed.';
+    return 'Confirmed by the database: an allowed pickup window has closed.';
   }
   return null;
 }
 
-String stopInfeasibleMessage(Object? reason) => switch (reason) {
-  'LEASE' =>
-    'This pickup can no longer finish before its claim deadline (with the 15-minute margin). Remove it from the route to continue.',
-  'SERVICE_WINDOW' =>
-    "This pickup can no longer finish inside the donor's pickup window. Remove it from the route to continue.",
-  'SOURCE_STALE' =>
-    'This donation or claim changed after planning. Remove it from the route to continue.',
-  _ => 'This pickup can no longer be collected as planned.',
-};
+/// Display only. [started]: the pickup is already in progress (dispatched), so it
+/// can only be completed or resolved, never removed. [canRemove]: the backend
+/// offers Remove from route for this stop (`can_detach`); removal is only
+/// suggested then.
+String stopInfeasibleMessage(
+  Object? reason, {
+  bool started = false,
+  bool canRemove = false,
+  bool canComplete = false,
+}) {
+  if (started) {
+    final message = switch (reason) {
+      'LEASE' =>
+        'This pickup may not finish before its claim deadline (with the 15-minute margin).',
+      'SERVICE_WINDOW' =>
+        'This pickup may not finish inside the allowed pickup window.',
+      'SOURCE_STALE' => 'This donation or claim changed after planning.',
+      _ => 'This pickup may not go as planned.',
+    };
+    return canComplete
+        ? '$message If you collected the items, complete the pickup.'
+        : message;
+  }
+  final base = switch (reason) {
+    'LEASE' =>
+      'This pickup can no longer finish before its claim deadline (with the 15-minute margin).',
+    'SERVICE_WINDOW' =>
+      'This pickup can no longer finish inside the allowed pickup window.',
+    'SOURCE_STALE' => 'This donation or claim changed after planning.',
+    _ => 'This pickup can no longer be collected as planned.',
+  };
+  return canRemove ? '$base Remove it from the route to continue.' : base;
+}

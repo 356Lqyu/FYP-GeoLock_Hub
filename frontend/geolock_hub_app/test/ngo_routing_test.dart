@@ -1,12 +1,21 @@
 // Synthetic test transports only. No Supabase connection or live evidence.
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:geolock_hub_app/routing/ngo_routing_repository.dart';
+import 'package:geolock_hub_app/ui/pickup_type_badge.dart';
 import 'package:geolock_hub_app/routing/ngo_fleet_page.dart';
 import 'package:geolock_hub_app/routing/ngo_routes_page.dart';
+import 'package:geolock_hub_app/routing/pickup_identity.dart';
+
+const verifiedVehicleProfile = {
+  'user_id': 'synthetic-ngo',
+  'role': 'NGO',
+  'location_status': 'VERIFIED',
+};
 
 Map<String, dynamic> vehicle() => {
   'vehicle_id': 'synthetic-v',
@@ -60,6 +69,116 @@ Map<String, dynamic> fields() => {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('hub identity stays visible without a route photo', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 1500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const listingId = 'a172c340-1623-469e-8b62-11487c2db902';
+    const path = 'test/authorized-photo.webp';
+    final photoRequests = <String>[];
+    final detailRequests = <String>[];
+    final repo = NgoRoutingRepository(
+      identity: () => 'synthetic-ngo',
+      pickupPhotoUrl: (path) async {
+        photoRequests.add(path);
+        throw StateError('Simulated Storage rejection');
+      },
+      rpc: (name, params) async => switch (name) {
+        'list_my_vehicles' => fleet(),
+        'get_my_routing_overview' => {
+          'ngo_id': 'synthetic-ngo',
+          'contract': 'geolock.ngo-routing.v1',
+          'authorization_enforced': true,
+          'policy_id': 'policy',
+          'routes': [],
+          'eligible_tasks': [
+            {
+              'task_id': 'synthetic-task',
+              'claim_id': 'synthetic-claim',
+              'title': null,
+              'source_type': 'HUB_BATCH',
+              'task_status': 'CONFIRMED',
+              'load_kg': 7.5,
+            },
+          ],
+        },
+        'get_my_claim_cards_v2' => [
+          {
+            'claim_id': 'synthetic-claim',
+            'listing_id': listingId,
+            'lease_id': 'lease',
+            'claim_status': 'ACTIVE',
+            'lease_status': 'ACTIVE',
+            'task_status': 'CONFIRMED',
+            'source_type': 'HUB_BATCH',
+            'title': 'Community Hub Batch',
+            'primary_image_path': path,
+            'lease_expires_at': '2026-11-30T11:06:00Z',
+            'server_now': '2026-11-30T05:30:00Z',
+            'lease_is_expired': false,
+            'lease_recovery_pending': false,
+          },
+        ],
+        'get_claimed_listing_detail' => () {
+          detailRequests.add(params['p_claim'] as String);
+          return {
+            'claim_id': 'synthetic-claim',
+            'listing_id': listingId,
+            'source_type': 'HUB_BATCH',
+            'donation_ids': ['a172c341-1623-469e-8b62-11487c2db902'],
+          };
+        }(),
+        'get_my_authorized_route' => {
+          ...detail(start: false),
+          'route_status': 'IN_PROGRESS',
+          'stops': [
+            {
+              ...routingRows(detail()['stops']).single,
+              'title': null,
+              'source_type': 'HUB_BATCH',
+              'task_status': 'DISPATCHED',
+              'can_start': false,
+              'can_complete': false,
+            },
+          ],
+        },
+        _ => fail('Unexpected RPC: $name'),
+      },
+    );
+    await tester.pumpWidget(MaterialApp(home: NgoRoutesPage(repository: repo)));
+    await tester.pumpAndSettle();
+    expect(find.text('Community Hub Batch'), findsOneWidget);
+    expect(find.text('LS-A172C340'), findsOneWidget);
+    expect(find.text('7.5 kg'), findsOneWidget);
+    expect(
+      find.widgetWithText(PickupTypeBadge, 'Hub Collection'),
+      findsOneWidget,
+    );
+    expect(find.byType(PickupThumbnail), findsOneWidget);
+    expect(photoRequests, [path]);
+    expect(detailRequests, ['synthetic-claim']);
+    expect(find.text('DN-A172C341'), findsNothing);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: NgoRouteDetailPage(
+          routeId: 'synthetic-route',
+          repository: repo,
+          mapBuilder: (_) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1. Community Hub Batch'), findsOneWidget);
+    expect(find.text('LS-A172C340'), findsOneWidget);
+    expect(find.byType(PickupThumbnail), findsNothing);
+    expect(photoRequests, [path]);
+    final complete = find.widgetWithText(FilledButton, 'Complete pickup');
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('planning progress and uncertain result stay by Generate Route', (
     tester,
@@ -142,7 +261,7 @@ void main() {
     final feedback = find.byKey(const Key('routing-error'));
     expect(feedback.hitTestable(), findsOneWidget);
     expect(find.textContaining('outcome is not confirmed'), findsOneWidget);
-    expect(find.byKey(const Key('planning-route-support')), findsOneWidget);
+    expect(find.byKey(const Key('route-status-support')), findsOneWidget);
     expect(writes.single['p_vehicle_ids'], ['synthetic-v']);
     expect(plans.single, {
       'request_id': writes.single['p_request'],
@@ -614,7 +733,7 @@ void main() {
                   {
                     ...vehicle(),
                     'vehicle_label': labelText,
-                    'vehicle_type': 'VAN',
+                    'vehicle_type': 'Refrigerated box van',
                     'available_for_planning': available,
                     'eligible_for_planning': available,
                     'fixed_cost_rm': 15,
@@ -631,6 +750,8 @@ void main() {
                   },
                 ],
               };
+            case 'get_my_profile':
+              return verifiedVehicleProfile;
             case 'set_my_vehicle_availability':
               final requested = !available;
               expect(params, {
@@ -644,6 +765,8 @@ void main() {
             case 'update_my_vehicle':
               expect(params['p_vehicle_id'], 'synthetic-v');
               expect(params['p_expected_version'], 4);
+              expect(params['p_vehicle_type'], 'Refrigerated box van');
+              expect(params['p_max_route_duration_min'], 30);
               labelText = params['p_label'] as String;
               return {...vehicle(), 'vehicle_label': labelText};
             default:
@@ -691,19 +814,41 @@ void main() {
       await tester.tap(find.text('Edit'));
       await tester.pumpAndSettle();
       final label = tester.widget<TextFormField>(
-        find.widgetWithText(TextFormField, 'Vehicle label'),
+        find.widgetWithText(TextFormField, 'Vehicle Name / Label'),
       );
       expect(label.controller!.text, 'Synthetic van');
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Vehicle label'),
+        find.widgetWithText(TextFormField, 'Vehicle Name / Label'),
         'Updated van',
       );
+      expect(find.text('Refrigerated box van'), findsOneWidget);
+      final duration = find.widgetWithText(
+        TextFormField,
+        'Maximum Route Duration (minutes)',
+      );
+      final save = find.byKey(const Key('save-vehicle'));
       await tester.scrollUntilVisible(
-        find.text('Save'),
+        duration,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(duration, '29');
+      await tester.pump();
+      expect(
+        find.text('Minimum route duration is 30 minutes.'),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        save,
         160,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Save'));
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.ensureVisible(duration);
+      await tester.enterText(duration, '30');
+      await tester.pump();
+      await tester.ensureVisible(save);
+      await tester.tap(save);
       await tester.pumpAndSettle();
       expect(find.text('Updated van'), findsOneWidget);
       await tester.tap(find.text('Available for planning'));
@@ -794,52 +939,154 @@ void main() {
     },
   );
 
-  testWidgets('fleet form has no default capacity and rejects invalid values', (
+  testWidgets('vehicle form validates fields, depot and single submission', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final submission = Completer<Object?>();
+    final writes = <Map<String, dynamic>>[];
+    var depotVerified = false;
     final repo = NgoRoutingRepository(
       identity: () => 'synthetic-ngo',
-      rpc: (n, p) async => {
-        'vehicles': [],
-        'fleet_outcome': 'NO_FEASIBLE_PLAN',
+      rpc: (name, params) async => switch (name) {
+        'list_my_vehicles' => {
+          'vehicles': [],
+          'fleet_outcome': 'NO_FEASIBLE_PLAN',
+        },
+        'get_my_profile' => {
+          ...verifiedVehicleProfile,
+          'location_status': depotVerified ? 'VERIFIED' : 'SETUP_REQUIRED',
+        },
+        'register_my_vehicle' => () {
+          writes.add(params);
+          return submission.future;
+        }(),
+        _ => fail('Unexpected RPC: $name'),
       },
     );
-    await tester.binding.setSurfaceSize(const Size(320, 760));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(1.2)),
-          child: child!,
-        ),
-        home: NgoFleetPage(repository: repo),
-      ),
-    );
+    await tester.pumpWidget(MaterialApp(home: NgoFleetPage(repository: repo)));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Register vehicle'));
     await tester.pumpAndSettle();
-    final capacity = find.widgetWithText(TextFormField, 'Capacity (kg)');
-    expect(tester.widget<TextFormField>(capacity).controller!.text, isEmpty);
-    await tester.enterText(capacity, '-1');
-    final formScroll = find.byType(Scrollable).first;
-    await tester.scrollUntilVisible(
-      find.text('Save'),
-      160,
-      scrollable: formScroll,
-    );
-    await tester.tap(find.text('Save'));
+    final save = find.byKey(const Key('save-vehicle'));
+    bool canSave() => tester.widget<FilledButton>(save).onPressed != null;
+    Finder field(String label) => find.widgetWithText(TextFormField, label);
+    Future<void> enter(String label, String value) async {
+      await tester.enterText(field(label), value);
+      await tester.pump();
+    }
+
+    const name = 'Vehicle Name / Label';
+    const capacity = 'Capacity (kg)';
+    const fixed = 'Fixed Cost (RM)';
+    const distance = 'Distance Cost per km (RM)';
+    const duration = 'Maximum Route Duration (minutes)';
+    expect(tester.widget<TextFormField>(field(capacity)).controller!.text, '');
+    expect(canSave(), isFalse);
+    await enter(name, 'Donation truck');
+    await enter(name, '');
+    expect(find.text('Vehicle name is required.'), findsOneWidget);
+    await enter(name, 'Donation truck');
+    await enter(capacity, '-1');
+    expect(find.text('Enter a positive number.'), findsOneWidget);
+    expect(canSave(), isFalse);
+    await enter(capacity, '110.125');
+    await enter(fixed, '12.345');
+    expect(find.text('Use at most 2 decimal places.'), findsOneWidget);
+    await enter(fixed, '0');
+    await enter(distance, '0.12525');
+    expect(find.text('Use at most 4 decimal places.'), findsOneWidget);
+    await enter(distance, '0.1252');
+    await enter(duration, '30');
+    expect(canSave(), isFalse, reason: 'type and depot are required');
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.text('Enter a positive number.').first,
-      -160,
-      scrollable: formScroll,
+    await tester.tap(find.text('Truck').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextFormField>(field(capacity)).controller!.text,
+      '110.125',
     );
-    expect(find.text('Enter a positive number.'), findsWidgets);
+    expect(canSave(), isFalse, reason: 'depot must be verified');
+    depotVerified = true;
+    await tester.tap(find.text('Check depot again'));
+    await tester.pumpAndSettle();
+    expect(canSave(), isTrue, reason: '30 minutes is valid');
+    for (final (input, message) in [
+      ('29', 'Minimum route duration is 30 minutes.'),
+      ('0', 'Minimum route duration is 30 minutes.'),
+      ('-1', 'Minimum route duration is 30 minutes.'),
+      ('241', 'Maximum route duration is 240 minutes.'),
+      ('30.5', 'Enter a whole number of minutes.'),
+      ('abc', 'Enter a whole number of minutes.'),
+      ('', 'Maximum route duration is required.'),
+    ]) {
+      await enter(duration, input);
+      expect(find.text(message), findsOneWidget);
+      expect(
+        tester.widget<TextFormField>(field(duration)).controller!.text,
+        input,
+      );
+      expect(canSave(), isFalse);
+    }
+    expect(writes, isEmpty);
+    await enter(duration, '240');
+    expect(canSave(), isTrue);
+    await tester.tap(save);
+    await tester.pump();
+    expect(find.text('Saving…'), findsOneWidget);
+    expect(canSave(), isFalse);
+    await tester.tap(save, warnIfMissed: false);
+    await tester.pump();
+    expect(writes, hasLength(1));
+    expect(writes.single, containsPair('p_vehicle_type', 'TRUCK'));
+    expect(writes.single, containsPair('p_capacity_kg', 110.125));
+    expect(writes.single, containsPair('p_fixed_cost_rm', 0));
+    expect(writes.single, containsPair('p_distance_cost_rm_per_km', 0.1252));
+    expect(writes.single, containsPair('p_max_route_duration_min', 240));
+    submission.complete(vehicle());
+    await tester.pumpAndSettle();
+    expect(find.text('NGO vehicles'), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'saved vehicle registration replays the original legacy payload',
+    (tester) async {
+      final saved = {
+        'p_request_id': 'old-request',
+        ...fields(),
+        'p_vehicle_type': 'Custom refrigerated van',
+        'p_max_route_duration_min': 10.5,
+      };
+      SharedPreferences.setMockInitialValues({
+        'ngo_vehicle_registration_synthetic-ngo': jsonEncode(saved),
+      });
+      await tester.binding.setSurfaceSize(const Size(400, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final repo = NgoRoutingRepository(
+        identity: () => 'synthetic-ngo',
+        rpc: (name, params) async {
+          if (name == 'list_my_vehicles') return {'vehicles': []};
+          expect(name, 'register_my_vehicle');
+          expect(params, saved);
+          return vehicle();
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: NgoFleetPage(repository: repo)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Register vehicle'));
+      await tester.pumpAndSettle();
+      expect(find.text('Custom refrigerated van'), findsOneWidget);
+      expect(find.text('Retry registration'), findsOneWidget);
+      await tester.tap(find.text('Retry registration'));
+      await tester.pumpAndSettle();
+      expect(find.text('NGO vehicles'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'missing routing overview never treats claim cards as routing eligibility',
@@ -868,10 +1115,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Claimed donation'), findsNothing);
-      expect(
-        find.text('Routing eligibility could not be confirmed'),
-        findsOneWidget,
-      );
+      expect(find.text('Unable to load pickup routes.'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.byKey(const Key('generate-route')),
         160,
@@ -1000,18 +1244,20 @@ void main() {
     await tester.tap(find.text('View saved Proposed result (read only)'));
     await tester.pumpAndSettle();
     expect(
-      find.text('Advisory candidate — NOT database-authorized'),
+      find.text(
+        'Saved proposal. Eligibility and departure must be checked again before authorization.',
+      ),
       findsOneWidget,
     );
     expect(find.textContaining('distance_only'), findsNothing);
     expect(find.textContaining('nearest_neighbour'), findsNothing);
     expect(find.textContaining('fcfs'), findsNothing);
     await tester.scrollUntilVisible(
-      find.text('Pickup synthetic-task'),
+      find.byKey(const ValueKey('proposed-stop-0-0')),
       250,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Pickup synthetic-task'), findsOneWidget);
+    expect(find.text('Stop 1'), findsOneWidget);
     expect(find.text('Request database authorization'), findsNothing);
     expect(find.text('Choose departure time'), findsNothing);
     await tester.pumpWidget(const SizedBox());
