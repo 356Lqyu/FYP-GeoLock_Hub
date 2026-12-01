@@ -260,7 +260,7 @@ class _HubOptionCard extends StatelessWidget {
     final today = day == hubToday();
     final open = today && hub.hours.isOpenNow;
     final close = hub.hours.lastCloseOn(day);
-    final until = close == null ? '' : ' ┬╖ until ${hubTimeLabel(close)}';
+    final until = close == null ? '' : ' · until ${hubTimeLabel(close)}';
     return HubCard(
       onTap: onTap,
       borderColor: recommended ? HubColors.green : null,
@@ -347,10 +347,11 @@ class _HubOptionCard extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            '${hubDayLabel(day)}: ${hub.hours.textOn(day)}',
-            style: const TextStyle(fontSize: 13, color: HubColors.muted),
+          const SizedBox(height: 10),
+          HubDetailLine(
+            icon: Icons.schedule,
+            label: hubDayLabel(day),
+            value: hub.hours.textOn(day),
           ),
           if (recommended)
             Padding(
@@ -437,7 +438,7 @@ class _UnavailableTile extends StatelessWidget {
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               Text(
-                hub.reasons.map(hubReasonText).join(' ┬╖ '),
+                hub.reasons.map(hubReasonText).join(' · '),
                 style: const TextStyle(color: HubColors.muted, fontSize: 13),
               ),
             ],
@@ -488,7 +489,7 @@ class _ConfirmSheet extends StatelessWidget {
               'Space held until',
               hub.closesAt != null
                   ? hubCloseLabel(hub.closesAt)
-                  : (close == null ? 'ΓÇö' : hubTimeLabel(close)),
+                  : (close == null ? '—' : hubTimeLabel(close)),
             ),
             const SizedBox(height: 8),
             const Text(

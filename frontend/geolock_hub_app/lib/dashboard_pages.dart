@@ -1666,9 +1666,9 @@ class _HubDashboardPageState extends State<HubDashboardPage>
               ? '${today.length} ${today.length == 1 ? 'donor is' : 'donors are'} coming today'
               : '$later ${later == 1 ? 'donor has' : 'donors have'} booked a later day',
           subtitle: today.isNotEmpty
-              ? 'Next: ${next.title} ┬╖ ref ${next.referenceCode}'
-                    '${later > 0 ? ' ┬╖ $later more on later days' : ''}'
-              : 'Next: ${next.title} ┬╖ ${nextDay == null ? '' : hubDayLabel(nextDay)}',
+              ? 'Next: ${next.title} · ref ${next.referenceCode}'
+                    '${later > 0 ? ' · $later more on later days' : ''}'
+              : 'Next: ${next.title} · ${nextDay == null ? '' : hubDayLabel(nextDay)}',
           onTap: () => _c.openTab(HubAdminTab.dropOffs),
         ),
       );
@@ -1724,7 +1724,7 @@ class _HubDashboardPageState extends State<HubDashboardPage>
           icon: Icons.playlist_add_check,
           color: HubColors.green,
           title: '${entry.key}: ready to batch',
-          subtitle: '${entry.value.length} stored donations ┬╖ ${hubKg(kg)}',
+          subtitle: '${entry.value.length} stored donations · ${hubKg(kg)}',
           onTap: () =>
               _c.openTab(HubAdminTab.inventory, inventoryCategory: entry.key),
         ),
@@ -1813,27 +1813,47 @@ class _HubHeaderCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
           InkWell(
             onTap: onEditRules,
+            borderRadius: BorderRadius.circular(8),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.schedule, size: 16, color: HubColors.muted),
-                  const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      data.rules.ready
-                          ? 'Today ${hours.todayText} ┬╖ accepts ${data.rules.acceptedNames.join(', ')}'
-                          : 'Opening hours and categories not set',
-                      style: const TextStyle(fontSize: 13),
-                    ),
+                    child: data.rules.ready
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              HubDetailLine(
+                                icon: Icons.schedule,
+                                label: 'Today',
+                                value: hours.todayText,
+                              ),
+                              const SizedBox(height: 8),
+                              HubDetailLine(
+                                icon: Icons.category_outlined,
+                                label: 'Accepts',
+                                value: data.rules.acceptedNames.join(', '),
+                              ),
+                            ],
+                          )
+                        : const HubDetailLine(
+                            icon: Icons.info_outline,
+                            iconColor: HubColors.amber,
+                            label: 'Not set',
+                            value: 'Add your opening hours and the categories you accept.',
+                          ),
                   ),
-                  const Icon(
-                    Icons.edit_outlined,
-                    size: 16,
-                    color: HubColors.muted,
+                  const SizedBox(width: 12),
+                  const Text(
+                    'Edit',
+                    style: TextStyle(
+                      color: HubColors.green,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ],
               ),

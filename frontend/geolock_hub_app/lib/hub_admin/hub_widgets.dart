@@ -534,6 +534,52 @@ class HubInfoRow extends StatelessWidget {
   );
 }
 
+/// One fact on a card: an icon, a short label and its value, e.g. "Today 9:00 AM – 5:00 PM".
+/// The icon stays level with the first line when the value wraps.
+class HubDetailLine extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color? iconColor;
+
+  const HubDetailLine({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.iconColor,
+  });
+
+  @override
+  Widget build(BuildContext context) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 1),
+        child: Icon(icon, size: 18, color: iconColor ?? HubColors.muted),
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '$label  ',
+                style: const TextStyle(
+                  color: HubColors.muted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              TextSpan(text: value),
+            ],
+          ),
+          style: const TextStyle(fontSize: 14, height: 1.35),
+        ),
+      ),
+    ],
+  );
+}
+
 /// Friendly empty list message.
 class HubEmptyState extends StatelessWidget {
   final IconData icon;

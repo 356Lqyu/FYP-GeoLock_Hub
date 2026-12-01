@@ -120,7 +120,7 @@ class _HubDropOffCardState extends State<HubDropOffCard> {
             color: HubColors.blue,
             title: 'Drop off at ${r?.hubName ?? 'the hub'}',
             body:
-                'Reference ${r?.referenceCode ?? ''} ┬╖ '
+                'Reference ${r?.referenceCode ?? ''} · '
                 '${day == null ? 'before ${hubCloseLabel(r?.expiresAt)}' : '${hubDayLabel(day)}, any time ${r!.hours.textOn(day)}'}'
                 '\n${r?.hubAddress ?? ''}',
             action: FilledButton.icon(
@@ -484,7 +484,7 @@ class _PassCard extends StatelessWidget {
             ),
           ),
           Text(
-            '${hubKg(r.reservedKg)} ┬╖ ${r.hubName}',
+            '${hubKg(r.reservedKg)} · ${r.hubName}',
             textAlign: TextAlign.center,
             style: const TextStyle(color: Colors.white70),
           ),
@@ -525,7 +525,7 @@ class _PassCard extends StatelessWidget {
             ),
             if (day != null)
               Text(
-                '${hubDayDate(day)} ┬╖ any time ${r.hours.textOn(day)}',
+                '${hubDayDate(day)} · any time ${r.hours.textOn(day)}',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white70),
               ),
@@ -540,7 +540,7 @@ class _PassCard extends StatelessWidget {
           ] else
             Text(
               r.status == HubDropOffStatus.received
-                  ? 'Received ${hubDateTime(r.receivedAt)} ┬╖ ${hubKg(r.receivedKg ?? r.reservedKg)}'
+                  ? 'Received ${hubDateTime(r.receivedAt)} · ${hubKg(r.receivedKg ?? r.reservedKg)}'
                   : hubDropOffLabel(r.status),
               style: const TextStyle(
                 color: Colors.white,
