@@ -77,7 +77,8 @@ class NativeWorkerTests(unittest.TestCase):
         report=check_connection(rpc)
         self.assertEqual(report['status'],'PASS');self.assertTrue(report['rollback']);self.assertTrue(report['connection_closed'])
         self.assertTrue(report['login_identity']['ssl']);self.assertIsNone(report['identity']['ssl'])
-        self.assertEqual(len(report['permissions']),8)
+        # 8 authority RPCs + store_routing_matrix_paths (display-only road paths).
+        self.assertEqual(len(report['permissions']),9)
         rpc._connection.assert_called_once();rpc.call.assert_not_called();conn.commit.assert_not_called()
         commands=[call.args[0] for call in conn.execute.call_args_list]
         self.assertEqual(commands[0],'BEGIN READ ONLY')

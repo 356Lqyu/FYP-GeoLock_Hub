@@ -170,7 +170,9 @@ void main() {
       );
       expect(find.text('Unserved Pickups (1)'), findsOneWidget);
       expect(find.text('Donation 3'), findsOneWidget);
-      expect(find.text('Ref. t3'), findsOneWidget);
+      // Unserved pickups show the My Claims HB/DN reference, never a task UUID.
+      expect(find.text('Reference unavailable'), findsOneWidget);
+      expect(find.textContaining('Ref. t3'), findsNothing);
       expect(find.text('Vehicle capacity limit.'), findsOneWidget);
       for (final status in [
         'CANDIDATE_READY',
@@ -202,7 +204,8 @@ void main() {
             .title,
         '1. Donation 1',
       );
-      expect(find.text('Pickup and depot markers only.'), findsOneWidget);
+      // One message only, from the map itself (none in the markers-only seam).
+      expect(find.text('Pickup and depot markers only.'), findsNothing);
       await tester.ensureVisible(
         find.byKey(const ValueKey('select-route-map-1')),
       );
@@ -252,7 +255,8 @@ void main() {
     expect(find.text('Optimal'), findsOneWidget);
     expect(find.text('Partial coverage'), findsOneWidget);
     expect(find.text('Full coverage'), findsNothing);
-    expect(find.text('Ref. ed7f7221…'), findsOneWidget);
+    expect(find.textContaining('ed7f7221'), findsNothing);
+    expect(find.text('Reference unavailable'), findsOneWidget);
     expect(find.textContaining(reference), findsNothing);
     expect(find.text('Not included in this proposal.'), findsOneWidget);
     expect(find.text('Vehicle capacity limit.'), findsNothing);
