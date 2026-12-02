@@ -18,6 +18,8 @@ RPCS = {
     'geolock_graph_worker': {
         'read_frozen_routing_graph': ('uuid', 'bigint', 'integer'),
         'store_routing_matrix': ('uuid', 'uuid', 'jsonb'),
+        # Display-only road paths of a stored matrix; verified by the database.
+        'store_routing_matrix_paths': ('uuid', 'jsonb'),
     },
     'geolock_planner': {
         'read_pending_routing_snapshot': ('uuid',),

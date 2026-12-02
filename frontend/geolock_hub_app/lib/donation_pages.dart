@@ -17,6 +17,7 @@ import 'routing/ngo_routes_page.dart';
 import 'routing/route_resolution_page.dart';
 import 'routing/route_resolution_repository.dart';
 import 'routing/ngo_routing_repository.dart' show routingObject, routingRows;
+import 'routing/reconciliation_status.dart' show reconciliationSummary;
 import 'location/location_picker_page.dart';
 import 'location/location_result.dart';
 import 'location/road_routing.dart';
@@ -34,6 +35,7 @@ import 'hub_admin/hub_dropoff_pass.dart';
 import 'hub_admin/hub_service.dart' as hub;
 import 'status_timeline.dart';
 import 'donor_claim_history.dart';
+import 'handover/handover_acknowledgement.dart';
 import 'claim_pickup_detail_reader.dart';
 import 'ui/geolock_role_style.dart';
 import 'ui/myt_timestamp.dart';
@@ -2674,6 +2676,9 @@ class ClaimPickupDetailPage extends StatefulWidget {
   /// to `get_my_claim_references` when the page reads live; a failure only hides
   /// the reference.
   final Future<Object?> Function()? referencesLoader;
+
+  /// Post-completion handover confirmation reads/answers; live by default.
+  final HandoverAcknowledgementRepository? handoverRepository;
   const ClaimPickupDetailPage({
     super.key,
     required this.claimId,
@@ -2681,6 +2686,7 @@ class ClaimPickupDetailPage extends StatefulWidget {
     this.photoUrlResolver,
     this.coordinationRepository,
     this.referencesLoader,
+    this.handoverRepository,
   });
 
   @override
@@ -2729,6 +2735,21 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
     _authSubscription?.cancel();
     _leaseRefresh?.cancel();
     super.dispose();
+  }
+
+  /// This claim's own reconciliation case, through the existing
+  /// participant-scoped `get_my_claim_coordination` read (the backend allows
+  /// only this claim's NGO, donor or hub admin). Null when the claim has no
+  /// case, the read is refused, or no backend is configured: no button then.
+  Future<Map<String, dynamic>?> _historicalCase() async {
+    try {
+      final repository =
+          widget.coordinationRepository ?? ClaimCoordinationRepository.live();
+      final row = await repository.read(widget.claimId);
+      return row['case_id'] is String ? row : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Map<String, dynamic>> _load() async {
@@ -2832,6 +2853,13 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
     result['claim_card'] = verifiedCard;
     result['presentation'] = presentation;
     result['card_only'] = cardOnly;
+    // A finished claim keeps its own reconciliation case readable by its NGO.
+    // Read-only; actions still come only from the backend can_* flags.
+    result['history_case'] =
+        cardOnly &&
+            const {'RELEASED', 'COMPLETED'}.contains(presentation.claimStatus)
+        ? await _historicalCase()
+        : null;
     result['constituents'] ??= <Map<String, dynamic>>[];
     if (result['source_type'] == 'DIRECT_DONATION' &&
         result['donation_id'] == null &&
@@ -3066,6 +3094,13 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            // Completed claims are card-only: use the claim card's status.
+            if (presentation.claimStatus == 'COMPLETED')
+              HandoverAcknowledgementPanel(
+                viewer: HandoverViewer.ngo,
+                subjectId: widget.claimId,
+                repository: widget.handoverRepository,
+              ),
             LayoutBuilder(
               builder: (context, constraints) => Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -3160,6 +3195,41 @@ class _ClaimPickupDetailPageState extends State<ClaimPickupDetailPage>
                         ),
                         icon: const Icon(Icons.fact_check_outlined),
                         label: const Text('View Reconciliation'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (data['history_case'] case final Map<String, dynamic> history)
+              Card(
+                key: const Key('claim-detail-history-reconciliation'),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.history),
+                        title: const Text('Handover reconciliation'),
+                        subtitle: Text(
+                          '${reconciliationSummary(history, viewerRole: 'NGO').status}. '
+                          'Read only.',
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const Key(
+                          'claim-detail-view-resolved-reconciliation',
+                        ),
+                        onPressed: () => _openReconciliation(
+                          title: presentation.title,
+                          sourceType:
+                              (data['source_type'] ?? presentation.sourceType)
+                                  ?.toString(),
+                          taskStatus: null,
+                        ),
+                        icon: const Icon(Icons.fact_check_outlined),
+                        label: const Text('View reconciliation'),
                       ),
                     ],
                   ),
@@ -4700,6 +4770,9 @@ class DonationDetailPage extends StatefulWidget {
 
   /// Opens the hub chooser once the page appears (after a new hub donation).
   final bool openHubSelection;
+
+  /// Post-completion handover confirmation reads/answers; live by default.
+  final HandoverAcknowledgementRepository? handoverRepository;
   const DonationDetailPage({
     super.key,
     required this.donationId,
@@ -4707,6 +4780,7 @@ class DonationDetailPage extends StatefulWidget {
     this.detailLoader,
     this.outcomeRepository,
     this.coordinationRepository,
+    this.handoverRepository,
   });
   @override
   State<DonationDetailPage> createState() => _DonationDetailPageState();
@@ -5119,6 +5193,11 @@ class _DonationDetailPageState extends State<DonationDetailPage> {
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                     children: [
+                      HandoverAcknowledgementPanel(
+                        viewer: HandoverViewer.donor,
+                        subjectId: widget.donationId,
+                        repository: widget.handoverRepository,
+                      ),
                       if (galleryPaths != null) ...[
                         DonationPhotoCarousel(paths: galleryPaths),
                         const SizedBox(height: 20),

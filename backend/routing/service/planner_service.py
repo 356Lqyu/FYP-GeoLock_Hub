@@ -4,6 +4,7 @@ No start/complete/claim/ownership/table-write API exists in this worker.
 """
 from dataclasses import asdict
 import hashlib
+import inspect
 from datetime import timedelta
 from uuid import UUID, uuid5
 
@@ -67,7 +68,12 @@ class RoutingWorker:
                     stage('build_road_matrix')
                     nodes={str(snapshot['body']['ngo']['road_node_id'])}
                     nodes.update(str(o['task']['pickup_road_node_id']) for o in snapshot['body']['observations'])
-                    matrix=self.journal.save(sid,'matrix',self.graph.matrix(sorted(nodes)))
+                    built,paths=self._matrix_with_paths(sorted(nodes))
+                    # Paths first: whenever the matrix is journalled, its
+                    # display paths are too (deterministic, so a rebuild after
+                    # a crash saves identical paths).
+                    self._journal_paths(sid,paths)
+                    matrix=self.journal.save(sid,'matrix',built)
                 self.fresh(snapshot,session)  # cold graph builds may outlive cutoff
                 stage('store_and_seal_matrix')
                 matrix_id=self.graph.rpc.call('store_routing_matrix',step_id(sid,'matrix:'+self.graph.graph_id),self.graph.graph_id,matrix)
@@ -75,6 +81,7 @@ class RoutingWorker:
             bundle=self.planner.call('read_routing_snapshot_bundle',sid)
             check(bundle is not None and bundle['snapshot']['ngo_id']==session.user_id
                   and bundle['snapshot']['digest']==snapshot['digest'] and bundle['matrix']['graph_id']==self.graph.graph_id,'SEALED_BUNDLE_MISMATCH',409)
+            self._store_matrix_paths(sid,bundle)
             computed=self.journal.get(sid,'computed')
             if computed is None:
                 stage('four_method_optimization')
@@ -110,6 +117,52 @@ class RoutingWorker:
             # This is still advisory. It creates no reservations or authority.
             stage('candidate_ready')
             return self.journal.save(sid,'result',response)
+
+    # --- Display-only road paths (route geometry). Never affect planning. ---
+
+    def _matrix_with_paths(self,nodes):
+        """The matrix exactly as before, plus the edge path of every arc when
+        the graph supports it. Path extraction is optional: graphs without it
+        (and any path conversion problem) just yield no paths."""
+        try:
+            accepts='paths' in inspect.signature(self.graph.matrix).parameters
+        except (TypeError,ValueError):
+            accepts=False
+        if not accepts:
+            return self.graph.matrix(nodes),None
+        collected={}
+        matrix=self.graph.matrix(nodes,paths=collected)
+        try:
+            paths=[[a,b,[int(e) for e in edges]] for (a,b),edges in sorted(collected.items())]
+        except (TypeError,ValueError):
+            paths=None
+        return matrix,paths
+
+    def _journal_paths(self,sid,paths):
+        if not paths:
+            return
+        try:
+            self.journal.save(sid,'matrix_paths',paths)
+        except Exception as error:  # display data only; planning continues
+            self._paths_unavailable(sid,error)
+
+    def _store_matrix_paths(self,sid,bundle):
+        """Upload the journalled paths of this sealed matrix once. The database
+        verifies every path against the matrix; any failure only leaves the
+        route geometry unavailable."""
+        try:
+            paths=self.journal.get(sid,'matrix_paths')
+            if not paths or self.journal.get(sid,'matrix_paths_stored') is not None:
+                return
+            matrix_id=bundle['matrix']['matrix_id']
+            arcs=self.graph.rpc.call('store_routing_matrix_paths',matrix_id,paths)
+            self.journal.save(sid,'matrix_paths_stored',dict(matrix_id=matrix_id,arcs=arcs))
+        except Exception as error:  # display data only; planning continues
+            self._paths_unavailable(sid,error)
+
+    def _paths_unavailable(self,sid,error):
+        if self.observe:
+            self.observe(dict(stage='route_geometry_unavailable',snapshot_id=sid,error=type(error).__name__))
 
     def authorize(self, session, request_id, candidate_id, departure):
         rid,cid=uuid(request_id),uuid(candidate_id)
