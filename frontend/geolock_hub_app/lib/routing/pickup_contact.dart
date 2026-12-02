@@ -14,19 +14,29 @@ class PickupContact {
     required this.taskId,
     required this.sourceType,
     this.name,
+    this.hubName,
     this.phone,
   });
 
-  factory PickupContact.fromRow(Map<String, dynamic> row) => PickupContact(
-    taskId: row['task_id'] as String,
-    sourceType: row['source_type'] as String?,
-    name: _text(row['contact_name']),
-    phone: _text(row['contact_phone']),
-  );
+  factory PickupContact.fromRow(Map<String, dynamic> row) {
+    final sourceType = row['source_type'] as String?;
+    final name = _text(row['contact_name']);
+    final hubName = _text(row['hub_name']);
+    final isHub = sourceType == 'HUB_BATCH';
+    return PickupContact(
+      taskId: row['task_id'] as String,
+      sourceType: sourceType,
+      // The existing Hub RPC returns the Hub's display name as contact_name.
+      name: isHub && hubName == null ? null : name,
+      hubName: isHub ? hubName ?? name : null,
+      phone: _text(row['contact_phone']),
+    );
+  }
 
   final String taskId;
   final String? sourceType;
   final String? name;
+  final String? hubName;
   final String? phone;
 
   bool get isHub => sourceType == 'HUB_BATCH';
@@ -132,55 +142,54 @@ class PickupContactPanel extends StatelessWidget {
       );
     } else {
       final phone = data.dialablePhone;
-      final details = Column(
+      Widget field(String label, String value, Key key) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            data.name ??
-                (data.isHub ? 'Hub name not provided' : 'Name not provided'),
-            key: const Key('pickup-contact-name'),
-            style: data.name == null
-                ? muted
-                : theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            phone ?? 'No valid phone number',
-            key: const Key('pickup-contact-phone'),
-            style: phone == null ? muted : theme.textTheme.bodyMedium,
+          Text(label, style: muted),
+          Text(value, key: key, style: theme.textTheme.bodyMedium),
+        ],
+      );
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!data.isHub || data.name != null) ...[
+            field(
+              'Full name',
+              data.name ?? 'Name not provided',
+              const Key('pickup-contact-name'),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (data.isHub) ...[
+            field(
+              'Hub name',
+              data.hubName ?? 'Hub name not provided',
+              const Key('pickup-contact-hub-name'),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: field(
+                  'Phone',
+                  phone ?? 'No valid phone number',
+                  const Key('pickup-contact-phone'),
+                ),
+              ),
+              if (phone != null) ...[
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  key: const Key('pickup-contact-call'),
+                  tooltip: 'Call',
+                  onPressed: () => dialer(pickupDialerUri(phone)),
+                  icon: const Icon(Icons.call_outlined, size: 20),
+                ),
+              ],
+            ],
           ),
         ],
       );
-      if (phone == null) {
-        body = details;
-      } else {
-        final call = FilledButton.tonalIcon(
-          key: const Key('pickup-contact-call'),
-          onPressed: () => dialer(pickupDialerUri(phone)),
-          icon: const Icon(Icons.call_outlined, size: 18),
-          label: const Text('Call'),
-          style: FilledButton.styleFrom(
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-          ),
-        );
-        body = LayoutBuilder(
-          builder: (context, constraints) => constraints.maxWidth < 280
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [details, const SizedBox(height: 4), call],
-                )
-              : Row(
-                  children: [
-                    Expanded(child: details),
-                    const SizedBox(width: 8),
-                    call,
-                  ],
-                ),
-        );
-      }
     }
     final hub = sourceType == 'HUB_BATCH';
     return Container(

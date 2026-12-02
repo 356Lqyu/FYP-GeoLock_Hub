@@ -1811,6 +1811,84 @@ class NgoRoutingRepository {
     });
   }
 
+  static const unsuccessfulPickupContract =
+      'geolock.unsuccessful-pickup-report.v1';
+
+  /// Reports that the route's current dispatched pickup could not be collected.
+  /// The database opens early reconciliation and records the NGO's NO-handover
+  /// statement; nothing is released until the donor or hub admin agrees. The
+  /// request ID is saved first so an uncertain outcome is retried with the same
+  /// ID (the database replays its receipt).
+  Future<Map<String, dynamic>> reportUnsuccessfulPickup(
+    String routeId,
+    String taskId,
+    String reason,
+  ) async {
+    final owner = identity;
+    if (owner == null) throw StateError('Sign in as an NGO.');
+    final prefs = await SharedPreferences.getInstance();
+    final keyPrefix = 'ngo_unsuccessful_report_${owner}_';
+    String? claim;
+    String? request;
+    for (final key in prefs.getKeys().where((k) => k.startsWith(keyPrefix))) {
+      final saved = routingObject(jsonDecode(prefs.getString(key) ?? '{}'));
+      if (saved['route_id'] == routeId &&
+          saved['task_id'] == taskId &&
+          saved['reason'] == reason &&
+          saved['request_id'] is String) {
+        claim = key.substring(keyPrefix.length);
+        request = saved['request_id'] as String;
+      }
+    }
+    if (request == null) {
+      final row = await detail(routeId);
+      final stops = routingRows(
+        row['stops'],
+      ).where((s) => s['task_id'] == taskId).toList();
+      if (row['authorization_confirmed'] != true ||
+          stops.length != 1 ||
+          stops.single['task_status'] != 'DISPATCHED' ||
+          stops.single['can_complete'] != true ||
+          stops.single['claim_id'] is! String) {
+        throw StateError('Only the current dispatched pickup can be reported.');
+      }
+      claim = stops.single['claim_id'] as String;
+      request = const Uuid().v4();
+      await prefs.setString(
+        '$keyPrefix$claim',
+        jsonEncode({
+          'route_id': routeId,
+          'task_id': taskId,
+          'reason': reason,
+          'request_id': request,
+        }),
+      );
+    }
+    if (identity != owner) throw StateError('Account changed. Refresh.');
+    final Map<String, dynamic> result;
+    try {
+      result = routingObject(
+        await _call('report_my_unsuccessful_pickup', {
+          'p_claim': claim,
+          'p_reason': reason,
+          'p_request': request,
+        }),
+      );
+    } on PostgrestException catch (error) {
+      // A definite database refusal: nothing was recorded, forget the request.
+      if (error.code == 'P0001') await prefs.remove('$keyPrefix$claim');
+      rethrow;
+    }
+    if (result['contract'] != unsuccessfulPickupContract ||
+        result['claim_id'] != claim ||
+        result['task_id'] != taskId ||
+        result['released'] != false) {
+      throw const FormatException('Unsuccessful pickup receipt mismatch.');
+    }
+    await prefs.remove('$keyPrefix$claim');
+    return result;
+  }
+
   Future<Map<String, dynamic>> deferredPickupReceipt(String requestId) async {
     final value = routingObject(
       await _call('get_my_deferred_pickup_receipt', {'p_request': requestId}),
