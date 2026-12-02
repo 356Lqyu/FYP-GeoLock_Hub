@@ -221,6 +221,14 @@ IconData hubStageIcon(HubListingStage stage) => switch (stage) {
   'BATCH_COLLECTED' => (Icons.task_alt, HubColors.green),
   'CLAIM_ENDED' => (Icons.undo, HubColors.amber),
   'HANDOVER_REVIEW' => (Icons.help_outline, HubColors.amber),
+  'HANDOVER_CONFIRMATION_REQUESTED' => (
+    Icons.fact_check_outlined,
+    HubColors.amber,
+  ),
+  'HANDOVER_CONFIRMED' => (Icons.verified_outlined, HubColors.green),
+  'HANDOVER_DISPUTED' => (Icons.report_problem_outlined, HubColors.red),
+  'HANDOVER_DISPUTE_RESPONSE' => (Icons.forum_outlined, HubColors.blue),
+  'HANDOVER_UNACKNOWLEDGED' => (Icons.help_outline, HubColors.muted),
   _ => (Icons.notifications_none, HubColors.muted),
 };
 

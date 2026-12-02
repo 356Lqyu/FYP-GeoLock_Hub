@@ -20,11 +20,31 @@ class GeoLockStatusText {
   static const reconciliationRequired = 'Reconciliation required';
 }
 
+/// Donor wording for a case that belongs to an earlier claim which ended
+/// without collection (`RESOLVED_RELEASED`). The donation may have been
+/// claimed and collected again later, so the wording is scoped to that earlier
+/// claim and never describes the donation's current state. Null otherwise.
+String? donorEarlierClaimLabel(
+  Map<String, dynamic> row, {
+  String? viewerRole,
+}) => viewerRole == 'DONOR' && row['case_status'] == 'RESOLVED_RELEASED'
+    ? 'Earlier claim — resolved without collection'
+    : null;
+
+/// Explains [donorEarlierClaimLabel]: the record is about that claim only.
+const donorEarlierClaimDetail =
+    'This record belongs to an earlier NGO claim that ended without '
+    'collection. It does not describe any later claim or pickup of this '
+    'donation.';
+
 /// Who answers the reconciliation case opposite the signed-in viewer.
 ///
 /// For a `HUB_BATCH` pickup the counterpart is the hub administrator, never an
 /// individual donor (the backend scopes those cases to the hub's admin).
-String reconciliationCounterpartLabel({String? viewerRole, String? sourceType}) {
+String reconciliationCounterpartLabel({
+  String? viewerRole,
+  String? sourceType,
+}) {
   if (viewerRole == 'DONOR' || viewerRole == 'HUB_ADMIN') return 'NGO';
   if (viewerRole == 'NGO') {
     return switch (sourceType) {
@@ -122,7 +142,8 @@ ReconciliationSummary reconciliationSummary(
     next = 'Both statements match. Resolve the matching statements.';
   } else if (row['can_request_review'] == true) {
     status = GeoLockStatusText.actionRequired;
-    next = 'The statements conflict. Request a joint review with the $counterpart.';
+    next =
+        'The statements conflict. Request a joint review with the $counterpart.';
   } else if (row['review_waiting'] == true) {
     status = GeoLockStatusText.underReview;
     next = 'Waiting for the $counterpart to accept the joint review.';
