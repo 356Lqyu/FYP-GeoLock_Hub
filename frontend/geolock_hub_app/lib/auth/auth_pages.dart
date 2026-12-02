@@ -1322,7 +1322,7 @@ class _HubRegistrationPageState extends State<HubRegistrationPage> {
                     SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        'Confirming the hub details you gave at sign-upΓÇª',
+                        'Confirming the hub details you gave at sign-up…',
                       ),
                     ),
                   ],
@@ -1357,7 +1357,7 @@ class _HubRegistrationPageState extends State<HubRegistrationPage> {
                 ),
                 decoration: const InputDecoration(
                   labelText: 'Storage capacity (kg)',
-                  helperText: '50ΓÇô250 kg',
+                  helperText: '50–250 kg',
                   suffixText: 'kg',
                 ),
                 validator: (v) {
@@ -1410,14 +1410,14 @@ class _HubRegistrationPageState extends State<HubRegistrationPage> {
                 final t = (v ?? '').replaceAll(RegExp(r'[\s()-]'), '');
                 return RegExp(r'^\+?[0-9]{9,15}$').hasMatch(t)
                     ? null
-                    : 'Enter 9ΓÇô15 digits.';
+                    : 'Enter 9–15 digits.';
               },
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: _saving ? null : _submit,
               icon: const Icon(Icons.verified_user_outlined),
-              label: Text(_saving ? 'CheckingΓÇª' : 'Register hub'),
+              label: Text(_saving ? 'Checking…' : 'Register hub'),
             ),
           ],
         ),
@@ -1438,9 +1438,9 @@ class _Checks extends StatelessWidget {
       children: [
         Text('Good to know', style: TextStyle(fontWeight: FontWeight.w800)),
         SizedBox(height: 6),
-        Text('ΓÇó Each account runs one hub, with its own phone number.'),
-        Text('ΓÇó Your hub should not be right next to another hub.'),
-        Text('ΓÇó Pin the entrance so NGO vehicles can reach it.'),
+        Text('• Each account runs one hub, with its own phone number.'),
+        Text('• Your hub should not be right next to another hub.'),
+        Text('• Pin the entrance so NGO vehicles can reach it.'),
         SizedBox(height: 6),
         Text(
           'Next you set the accepted categories and opening hours. Donors can only '
