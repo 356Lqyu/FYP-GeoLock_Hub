@@ -5,7 +5,7 @@ from ..snapshot import token
 from time import perf_counter
 
 
-def matrix_from_export(manifest, nodes, edges, required_nodes, *, profile=None, paths=None):
+def matrix_from_export(manifest, nodes, edges, required_nodes, *, profile=None):
     """No paging/network code here. Caller must supply the complete frozen export.
 
     Counts and ID uniqueness prove completeness relative to a trusted manifest;
@@ -37,7 +37,7 @@ def matrix_from_export(manifest, nodes, edges, required_nodes, *, profile=None, 
     def matrix_profile(value):
         stats['matrix']=value
         if profile:profile(dict(stats))
-    matrix=build_matrix(graph,required_nodes,profile=matrix_profile if profile else None,paths=paths)
+    matrix=build_matrix(graph,required_nodes,profile=matrix_profile if profile else None)
     matrix['provenance']='Frozen graph '+manifest['graph_id']+' / DB digest '+manifest['content_digest']+'; '+manifest['float_output_profile']+'; C2 path digest '+graph.sha256
     mark('complete')
     return matrix

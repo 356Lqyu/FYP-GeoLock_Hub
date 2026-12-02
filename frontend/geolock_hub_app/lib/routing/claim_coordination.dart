@@ -5,7 +5,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'ngo_routing_repository.dart' show RpcCall, routingObject, routingRows;
 import 'reconciliation_status.dart';
-import 'unsuccessful_pickup.dart';
 import '../status_timeline.dart' show statusTimestampText;
 import '../ui/geolock_role_style.dart';
 
@@ -576,30 +575,6 @@ class _ClaimCoordinationPanelState extends State<ClaimCoordinationPanel> {
             ),
           if (widget.structuredDetails)
             for (final (index, row) in snap.data!.indexed) ...[
-              if (donorEarlierClaimLabel(row, viewerRole: widget.viewerRole)
-                  case final earlier?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        earlier,
-                        key: ValueKey('earlier-claim-${row['claim_id']}'),
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      const Text(donorEarlierClaimDetail),
-                    ],
-                  ),
-                ),
-              if (unsuccessfulPickupReportLine(row) case final line?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    line,
-                    key: ValueKey('ngo-report-${row['claim_id']}'),
-                  ),
-                ),
               _ReconciliationDetailsOverview(
                 row: row,
                 donorView: _donorDetails,
@@ -646,8 +621,6 @@ class _ClaimCoordinationPanelState extends State<ClaimCoordinationPanel> {
                   sourceType: widget.sourceType,
                 ),
               ),
-              if (unsuccessfulPickupReportLine(row) case final line?)
-                Text(line, key: ValueKey('ngo-report-${row['claim_id']}')),
               Text(claimCoordinationMessage(row)),
               Text('Evidence round ${row['evidence_round']}'),
               for (final s in routingRows(row['statements']))
@@ -1016,78 +989,62 @@ class _ReconciliationLinkState extends State<ReconciliationLink> {
   }
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => FutureBuilder<List<Map<String, dynamic>>>(
-    future: _rows,
-    builder: (context, snap) {
-      if (snap.hasError) {
-        return Card(
-          key: const Key('reconciliation-link-unavailable'),
-          child: ListTile(
-            leading: const Icon(Icons.sync_problem),
-            title: const Text('Reconciliation status unavailable'),
-            subtitle: const Text('Custody remains protected.'),
-            trailing: TextButton(
-              onPressed: () => setState(() => _rows = _load()),
-              child: const Text('Retry'),
-            ),
-          ),
-        );
-      }
-      final rows = snap.data;
-      if (rows == null || rows.isEmpty) return const SizedBox.shrink();
-      final summary = reconciliationSummary(
-        rows.first,
-        viewerRole: widget.viewerRole,
-        sourceType: widget.sourceType,
-      );
-      // Unresolved cases come first, so a resolved first row means every
-      // case belongs to an earlier, finished claim.
-      final earlier = donorEarlierClaimLabel(
-        rows.first,
-        viewerRole: widget.viewerRole,
-      );
-      return Card(
-        key: const Key('reconciliation-link'),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+  Widget build(BuildContext context) =>
+      FutureBuilder<List<Map<String, dynamic>>>(
+        future: _rows,
+        builder: (context, snap) {
+          if (snap.hasError) {
+            return Card(
+              key: const Key('reconciliation-link-unavailable'),
+              child: ListTile(
+                leading: const Icon(Icons.sync_problem),
+                title: const Text('Reconciliation status unavailable'),
+                subtitle: const Text('Custody remains protected.'),
+                trailing: TextButton(
+                  onPressed: () => setState(() => _rows = _load()),
+                  child: const Text('Retry'),
+                ),
+              ),
+            );
+          }
+          final rows = snap.data;
+          if (rows == null || rows.isEmpty) return const SizedBox.shrink();
+          final summary = reconciliationSummary(
+            rows.first,
+            viewerRole: widget.viewerRole,
+            sourceType: widget.sourceType,
+          );
+          return Card(
+            key: const Key('reconciliation-link'),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    earlier == null ? Icons.fact_check_outlined : Icons.history,
+                  Row(
+                    children: [
+                      const Icon(Icons.fact_check_outlined),
+                      const SizedBox(width: 8),
+                      const Expanded(child: Text('Handover reconciliation')),
+                      GeoStatusChip(summary.status),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      earlier ?? 'Handover reconciliation',
-                      key: const Key('reconciliation-link-title'),
-                    ),
+                  if (rows.length > 1)
+                    Text('${rows.length} cases for this donation'),
+                  Text(summary.nextAction),
+                  const SizedBox(height: 6),
+                  FilledButton.tonalIcon(
+                    key: const Key('open-reconciliation'),
+                    onPressed: _open,
+                    icon: const Icon(Icons.open_in_new),
+                    label: const Text('View Reconciliation'),
                   ),
-                  GeoStatusChip(summary.status),
                 ],
               ),
-              if (rows.length > 1)
-                Text('${rows.length} cases for this donation'),
-              Text(
-                earlier == null ? summary.nextAction : donorEarlierClaimDetail,
-              ),
-              const SizedBox(height: 6),
-              FilledButton.tonalIcon(
-                key: const Key('open-reconciliation'),
-                onPressed: _open,
-                icon: const Icon(Icons.open_in_new),
-                label: const Text('View Reconciliation'),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       );
-    },
-  );
 }
 
 class VehicleDepotCheckpoint extends StatefulWidget {

@@ -98,7 +98,6 @@ class _Harness {
   _Harness(this.route);
   Map<String, dynamic> route;
   Object? routeError;
-  Map<String, dynamic>? claimedDetail;
   Duration leaseRemaining = const Duration(hours: 1);
   final rpcCalls = <String>[];
   final contactCalls = <String>[];
@@ -113,15 +112,10 @@ class _Harness {
 
   NgoRoutingRepository get repository => NgoRoutingRepository(
     identity: () => 'synthetic-ngo',
-    rpc: (name, params) async {
+    rpc: (name, _) async {
       rpcCalls.add(name);
       if (name == 'get_my_claim_cards_v2') {
         return _claims(route, leaseRemaining);
-      }
-      if (name == 'get_claimed_listing_detail' &&
-          claimedDetail != null &&
-          claimedDetail!['claim_id'] == params['p_claim']) {
-        return claimedDetail;
       }
       expect(name, 'get_my_authorized_route');
       if (routeError != null) throw routeError!;
@@ -411,11 +405,7 @@ void main() {
         expect(find.text('0123456789'), findsOneWidget);
         expect(find.byKey(const Key('pickup-contact-call')), findsOneWidget);
         final panelTop = tester.getTopLeft(_panel('task-0')).dy;
-        expect(find.text('Full name'), findsOneWidget);
-        expect(find.text('Phone'), findsOneWidget);
-        expect(find.text('Hub name'), findsNothing);
-        final address = find.text(_address);
-        expect(address, findsOneWidget);
+        final address = find.textContaining('Jalan E 2/3').first;
         final complete = find.widgetWithText(FilledButton, 'Complete pickup');
         expect(tester.getTopLeft(address).dy, lessThan(panelTop));
         expect(
@@ -437,97 +427,26 @@ void main() {
       },
     );
 
-    testWidgets('legacy hub contact names the hub without inventing an admin', (
+    testWidgets('hub contact shows the hub name and registered phone', (
       tester,
     ) async {
       await _size(tester, const Size(1080, 2400));
       final h = _Harness(_route(currentSource: 'HUB_BATCH'))
-        ..contact = (task) async => PickupContact.fromRow({
-          'task_id': task,
-          'source_type': 'HUB_BATCH',
-          'contact_name': 'Kepong Community Hub',
-          'contact_phone': '+60312345678',
-        });
+        ..contact = (task) async => PickupContact(
+          taskId: task,
+          sourceType: 'HUB_BATCH',
+          name: 'Kepong Community Hub',
+          phone: '+60312345678',
+        );
       await tester.pumpWidget(h.page());
       await tester.pumpAndSettle();
       await _reveal(tester, _panel('task-0'));
       expect(find.text('Hub contact'), findsOneWidget);
       expect(find.text('Donor contact'), findsNothing);
-      expect(find.text('Hub name'), findsOneWidget);
-      expect(find.text('Full name'), findsNothing);
       expect(find.text('Kepong Community Hub'), findsOneWidget);
       expect(find.text('+60312345678'), findsOneWidget);
       await _done(tester);
     });
-
-    testWidgets(
-      'current Hub uses a verified full address from its claim detail',
-      (tester) async {
-        await _size(tester, const Size(1080, 2400));
-        const hubAddress = '12, Jalan Setia, 52100 Kuala Lumpur, Malaysia';
-        final h =
-            _Harness(
-                _route(
-                  currentSource: 'HUB_BATCH',
-                  currentOverrides: {'pickup_address': null},
-                ),
-              )
-              ..claimedDetail = {
-                'claim_id': 'claim-0',
-                'listing_id': 'listing-1',
-                'source_type': 'HUB_BATCH',
-                'pickup_address': hubAddress,
-              }
-              ..contact = (task) async => PickupContact.fromRow({
-                'task_id': task,
-                'source_type': 'HUB_BATCH',
-                'contact_name': 'Nur Aisyah',
-                'hub_name': 'Kepong Community Hub',
-                'contact_phone': '+60312345678',
-              });
-        await tester.pumpWidget(h.page());
-        await tester.pumpAndSettle();
-        await _reveal(tester, _panel('task-0'));
-        expect(find.text(hubAddress), findsOneWidget);
-        expect(find.text(_address), findsNothing);
-        expect(find.text('Full name'), findsOneWidget);
-        expect(find.text('Nur Aisyah'), findsOneWidget);
-        expect(find.text('Hub name'), findsOneWidget);
-        expect(find.text('Kepong Community Hub'), findsOneWidget);
-        await _done(tester);
-      },
-    );
-
-    testWidgets(
-      'current pickup actions share a row and No handover opens its existing sheet',
-      (tester) async {
-        await _size(tester, const Size(360, 800));
-        final h = _Harness(_route(currentOverrides: {'pickup_address': null}));
-        await tester.pumpWidget(h.page());
-        await tester.pumpAndSettle();
-        final secondary = find.widgetWithText(OutlinedButton, 'No handover');
-        await _reveal(tester, secondary);
-        expect(find.text('Address unavailable'), findsOneWidget);
-        expect(find.text(_address), findsNothing);
-        final primary = find
-            .widgetWithText(FilledButton, 'Complete pickup')
-            .first;
-        expect(tester.getTopLeft(primary).dy, tester.getTopLeft(secondary).dy);
-        expect(
-          tester.getTopLeft(primary).dx,
-          lessThan(tester.getTopLeft(secondary).dx),
-        );
-        final before = List.of(h.rpcCalls);
-        await tester.tap(secondary);
-        await tester.pumpAndSettle();
-        final sheet = find.text('Report unsuccessful pickup');
-        expect(sheet, findsOneWidget);
-        Navigator.of(tester.element(sheet)).pop();
-        await tester.pumpAndSettle();
-        expect(h.rpcCalls, before);
-        await _done(tester);
-      },
-    );
 
     testWidgets('a pickup window warning does not suppress authorized contact', (
       tester,
@@ -721,7 +640,7 @@ void main() {
         ..contact = (task) async => PickupContact(
           taskId: task,
           sourceType: 'HUB_BATCH',
-          hubName: 'Taman Ehsan Hub',
+          name: 'Taman Ehsan Hub',
           phone: '+60312345678',
         );
       await tester.pumpWidget(h.page());
@@ -792,8 +711,7 @@ void main() {
             PickupContact(
               taskId: 'task-0',
               sourceType: source,
-              name: hub ? null : name,
-              hubName: hub ? name : null,
+              name: name,
               phone: phone,
             ),
           );
@@ -806,8 +724,8 @@ void main() {
             expect(call, findsNothing);
           } else {
             expect(
-              tester.getTopLeft(call).dx,
-              greaterThan(tester.getTopLeft(phoneText).dx),
+              tester.getTopLeft(call).dy,
+              greaterThanOrEqualTo(tester.getBottomLeft(phoneText).dy),
             );
           }
           expect(tester.takeException(), isNull);

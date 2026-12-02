@@ -9,7 +9,6 @@ import 'ngo_routing_repository.dart';
 import 'other_claimed_pickups.dart';
 import 'pickup_contact.dart';
 import 'pickup_identity.dart';
-import 'unsuccessful_pickup.dart';
 import 'routing_page_support.dart';
 import 'proposed_route_view.dart';
 import 'routing_feedback.dart';
@@ -19,7 +18,6 @@ import 'route_card_view.dart';
 import 'route_execution_controller.dart';
 import 'reconciliation_status.dart';
 import 'routing_policy_display.dart';
-import 'route_geometry.dart';
 import '../ui/geolock_role_style.dart';
 import '../ui/donation_card_content.dart';
 import '../ui/pickup_type_badge.dart';
@@ -67,9 +65,6 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   Map<String, String?>? _proposalRejection;
   bool _starting = false;
   Timer? _validityTicker;
-
-  /// Incremented by every successful server read: geometry is re-read then.
-  int _geometryEpoch = 0;
   DateTime? _validUntilLocal;
   late final _startExecutor = RouteExecutionController(repository);
 
@@ -109,7 +104,6 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           repository: repository,
           mapBuilder: widget.mapBuilder,
           contactLoader: repository.currentPickupContact,
-          routeGeometryLoader: repository.routeGeometry,
         ),
       ),
     );
@@ -393,7 +387,6 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
   @override
   void received(Object? value) {
     final data = routingObject(value);
-    _geometryEpoch++;
     if (_generated != null) {
       final status = data['candidate_status'];
       if (status is Map) {
@@ -537,7 +530,6 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
           repository: repository,
           mapBuilder: widget.mapBuilder,
           contactLoader: repository.currentPickupContact,
-          routeGeometryLoader: repository.routeGeometry,
         ),
       ),
     );
@@ -703,20 +695,6 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                         : const {},
                     photoResolver: fresh ? repository.pickupPhotoUrl : null,
                     mapBuilder: widget.mapBuilder,
-                    // Not gated on `fresh`: that flag lapses 30 s after each
-                    // read and on every app pause, which used to drop a
-                    // still-valid path. Every geometry read is re-authorized
-                    // by the database; it is re-read when the page re-reads
-                    // the server, the account changes or the proposal
-                    // expires (its deadline includes every claim's lease).
-                    geometryLoader: candidate['candidate_id'] is String
-                        ? () => repository.candidateGeometry(
-                            candidate['candidate_id'] as String,
-                          )
-                        : null,
-                    geometryKey:
-                        '${repository.identity}|$_geometryEpoch|'
-                        '$_proposalExpired',
                   ),
                 ),
               ],
@@ -1200,7 +1178,6 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
               titleStyle: geoTitleStyle(context),
               badge: GeoStatusChip(card.badge),
               facts: {
-                ...pickupReferenceFacts(card.raw),
                 if (card.listingWeightKg case final weight?)
                   'Weight': '$weight kg',
                 'Pickup type': otherClaimedPickupType(card),
@@ -1329,16 +1306,9 @@ class NgoRouteDetailPage extends StatefulWidget {
     this.coordinationRepository,
     this.contactLoader,
     this.dialer,
-    this.routeGeometryLoader,
-    this.geometryMapBuilder,
   });
   final String routeId;
   final RoutingMapBuilder? mapBuilder;
-
-  /// Verified road geometry read. Defaults to none (markers only); the
-  /// routes page passes the owner-scoped `get_my_route_geometry` RPC.
-  final Future<RouteGeometry> Function(String route)? routeGeometryLoader;
-  final RoutingGeometryMapBuilder? geometryMapBuilder;
   final NgoRoutingRepository? repository;
 
   /// Current pickup contact read. Defaults to the owner-scoped
@@ -1367,9 +1337,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   bool _resolutionClaimsVerified = false;
   Future<Map<String, Map<String, dynamic>>>? _stopDescriptions;
   Timer? _privateLocationExpiry;
-
-  /// Incremented by every successful route read: geometry is re-read then.
-  int _geometryEpoch = 0;
 
   /// Contact of the current pickup (memory only), and the stop it belongs to.
   /// Cleared whenever the route read is refreshed, invalidated or redacted.
@@ -1432,7 +1399,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
   @override
   void received(Object? value) {
     final data = routingObject(value);
-    _geometryEpoch++;
     final route = routingObject(data['route']);
     _execution = routingObject(data['execution']);
     _pendingMixedCloseRequest = data['pending_mixed_close_request'] as String?;
@@ -1485,7 +1451,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
       }
     }
     _route = {...route, 'stops': stops};
-    final current = _currentStop;
     _stopDescriptions =
         _resolutionClaimsVerified &&
             route['authorization_confirmed'] == true &&
@@ -1494,12 +1459,8 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
             stops
                 .where(
                   (stop) =>
-                      (stop['source_type'] == 'DIRECT_DONATION' &&
-                          stop['donation_id'] == null) ||
-                      (stop['source_type'] == 'HUB_BATCH' &&
-                          stop['task_id'] == current?['task_id'] &&
-                          routeDisplayAddress(stop['pickup_address']) ==
-                              'Address unavailable'),
+                      stop['source_type'] == 'DIRECT_DONATION' &&
+                      stop['donation_id'] == null,
                 )
                 .toList(),
             _resolutionClaims,
@@ -1820,21 +1781,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         stop['projected_completion'] != null &&
         stop['task_status'] != 'COLLECTED';
     final current = _currentStop;
-    final isCurrent =
-        !_isTerminal &&
-        current != null &&
-        stop['task_id'] == current['task_id'];
-    var address = routeDisplayAddress(stop['pickup_address']);
-    if (isCurrent &&
-        fresh &&
-        (address.isEmpty || address == 'Address unavailable') &&
-        (stop['source_type'] == 'HUB_BATCH' ||
-            (stop['source_type'] == 'DIRECT_DONATION' &&
-                stop['pickup_latitude'] != null))) {
-      // The owned claim detail can supply display text. A redacted household
-      // location stays redacted, including after the lease timer fires.
-      address = routeDisplayAddress(description?['pickup_address']);
-    }
     final currentNeedsAttention =
         current != null &&
         (stopHasOpenReconciliation(current) ||
@@ -1873,9 +1819,9 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
               ? Key('stop-projection-${stop['task_id']}')
               : null,
         ),
-        if (isCurrent) ...[
+        if (stop['pickup_address'] != null) ...[
           const SizedBox(height: 8),
-          Text(address.isEmpty ? 'Address unavailable' : address),
+          Text(routeDisplayAddress(stop['pickup_address'])),
         ],
         if (_contact != null &&
             fresh &&
@@ -1917,88 +1863,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
       authorized &&
       stop['can_complete'] == true &&
       stop['task_id'] == _currentStop?['task_id'];
-
-  Widget _pickupActions(BuildContext context, Map<String, dynamic> stop) {
-    final canComplete = _canCompleteStop(stop);
-    final complete = FilledButton(
-      style: canComplete
-          ? FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            )
-          : null,
-      onPressed: canComplete
-          ? () async {
-              if (await routingConfirm(
-                context,
-                'Confirm handover?',
-                'Confirm that the physical pickup and handover have completed.',
-              )) {
-                if (mounted) {
-                  await _action(
-                    () => _executor.completeCurrent(
-                      widget.routeId,
-                      stop['task_id'] as String,
-                      canContinue: () => _canContinue,
-                    ),
-                  );
-                }
-              }
-            }
-          : null,
-      child: const Text('Complete pickup', textAlign: TextAlign.center),
-    );
-    if (!canComplete) return complete;
-    final noHandover = OutlinedButton(
-      key: Key('report-unsuccessful-${stop['task_id']}'),
-      style: OutlinedButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      ),
-      onPressed: () async {
-        final reason = await showUnsuccessfulPickupSheet(
-          context,
-          hub: stop['source_type'] == 'HUB_BATCH',
-        );
-        if (reason == null || !mounted) return;
-        await _action(() async {
-          await repository.reportUnsuccessfulPickup(
-            widget.routeId,
-            stop['task_id'] as String,
-            reason,
-          );
-        });
-        if (!context.mounted || !mounted || error != null) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Reported. Waiting for the donor or hub to confirm. Nothing has been released.',
-            ),
-          ),
-        );
-      },
-      child: const Text('No handover', textAlign: TextAlign.center),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 260 &&
-            MediaQuery.textScalerOf(context).scale(14) > 22) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [complete, noHandover],
-          );
-        }
-        return IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: complete),
-              const SizedBox(width: 8),
-              Expanded(child: noHandover),
-            ],
-          ),
-        );
-      },
-    );
-  }
 
   bool get _currentHandoverNeedsReview {
     final stop = _currentStop;
@@ -2087,21 +1951,6 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
             ProposedRouteMap(
               key: ValueKey('authorized-map-${widget.routeId}'),
               mapBuilder: widget.mapBuilder,
-              geometryMapBuilder: widget.geometryMapBuilder,
-              geometryLoader: widget.routeGeometryLoader == null
-                  ? null
-                  : () => widget.routeGeometryLoader!(widget.routeId),
-              // Re-read (and clear) the road path whenever a stop changes.
-              geometryKey: [
-                repository.identity,
-                _geometryEpoch,
-                _route!['route_status'],
-                _route!['actual_started_at'],
-                for (final stop in routingRows(_route!['stops']))
-                  '${stop['task_id']}:${stop['task_status']}:'
-                      '${stop['deferred_status']}:${stop['actual_started_at']}:'
-                      '${stop['pickup_latitude'] != null}',
-              ].join('|'),
               route: {
                 'depot': _route!['depot'],
                 'stops': [
@@ -2195,67 +2044,86 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                     ),
                     if (!_isTerminal &&
                         s['detached'] != true &&
-                        s['deferred_status'] != 'RESOLVED_UNCOLLECTED') ...[
-                      _pickupActions(context, s),
-                      if (s['can_detach'] == true || s['can_defer'] == true)
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            if (s['can_detach'] == true)
-                              OutlinedButton(
-                                key: Key('detach-stop-${s['task_id']}'),
-                                onPressed: authorized
-                                    ? () async {
-                                        if (await routingConfirm(
-                                          context,
-                                          'Remove this pickup from the route?',
-                                          'This pickup can no longer be collected before its claim deadline. '
-                                              'It will be removed from this route without being collected. '
-                                              'Your claim stays active and can be planned again. '
-                                              'Other pickups are not affected.',
-                                        )) {
-                                          if (mounted) {
-                                            await _action(
-                                              () => _executor.detachStop(
-                                                widget.routeId,
-                                                s['task_id'] as String,
-                                              ),
-                                            );
-                                          }
+                        s['deferred_status'] != 'RESOLVED_UNCOLLECTED')
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          FilledButton(
+                            onPressed: _canCompleteStop(s)
+                                ? () async {
+                                    if (await routingConfirm(
+                                      context,
+                                      'Confirm handover?',
+                                      'Confirm that the physical pickup and handover have completed.',
+                                    )) {
+                                      if (mounted) {
+                                        await _action(
+                                          () => _executor.completeCurrent(
+                                            widget.routeId,
+                                            s['task_id'] as String,
+                                            canContinue: () => _canContinue,
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  }
+                                : null,
+                            child: const Text('Complete pickup'),
+                          ),
+                          if (s['can_detach'] == true)
+                            OutlinedButton(
+                              key: Key('detach-stop-${s['task_id']}'),
+                              onPressed: authorized
+                                  ? () async {
+                                      if (await routingConfirm(
+                                        context,
+                                        'Remove this pickup from the route?',
+                                        'This pickup can no longer be collected before its claim deadline. '
+                                            'It will be removed from this route without being collected. '
+                                            'Your claim stays active and can be planned again. '
+                                            'Other pickups are not affected.',
+                                      )) {
+                                        if (mounted) {
+                                          await _action(
+                                            () => _executor.detachStop(
+                                              widget.routeId,
+                                              s['task_id'] as String,
+                                            ),
+                                          );
                                         }
                                       }
-                                    : null,
-                                child: const Text('Remove from route'),
-                              ),
-                            if (s['can_defer'] == true)
-                              OutlinedButton(
-                                key: Key('defer-pickup-${s['task_id']}'),
-                                onPressed: authorized
-                                    ? () async {
-                                        if (await routingConfirm(
-                                          context,
-                                          'Skip this pickup for now?',
-                                          'This stop will remain assigned and require individual reconciliation. It will not be collected, released, or reassigned. You can continue only if the backend confirms the remaining route is safe.',
-                                        )) {
-                                          if (mounted) {
-                                            await _action(
-                                              () => _executor
-                                                  .deferForReconciliation(
-                                                    widget.routeId,
-                                                    s['task_id'] as String,
-                                                    canContinue: () =>
-                                                        _canContinue,
-                                                  ),
-                                            );
-                                          }
+                                    }
+                                  : null,
+                              child: const Text('Remove from route'),
+                            ),
+                          if (s['can_defer'] == true)
+                            OutlinedButton(
+                              key: Key('defer-pickup-${s['task_id']}'),
+                              onPressed: authorized
+                                  ? () async {
+                                      if (await routingConfirm(
+                                        context,
+                                        'Skip this pickup for now?',
+                                        'This stop will remain assigned and require individual reconciliation. It will not be collected, released, or reassigned. You can continue only if the backend confirms the remaining route is safe.',
+                                      )) {
+                                        if (mounted) {
+                                          await _action(
+                                            () => _executor
+                                                .deferForReconciliation(
+                                                  widget.routeId,
+                                                  s['task_id'] as String,
+                                                  canContinue: () =>
+                                                      _canContinue,
+                                                ),
+                                          );
                                         }
                                       }
-                                    : null,
-                                child: const Text('Skip for now and continue'),
-                              ),
-                          ],
-                        ),
-                    ],
+                                    }
+                                  : null,
+                              child: const Text('Skip for now and continue'),
+                            ),
+                        ],
+                      ),
                   ],
                 ),
               ),

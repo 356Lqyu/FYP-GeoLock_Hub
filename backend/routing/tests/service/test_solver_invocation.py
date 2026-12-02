@@ -51,9 +51,6 @@ class SolverInvocationTests(unittest.TestCase):
         root=Path(__file__).resolve().parents[4]
         sql=(root/'backend/routing/tests/fixtures/stage8_dev/docs/stage8/integration/001_authority_proposal.sql').read_text()
         grants={}
-        # Reviewed later additions: the route-geometry migration grants the
-        # display-only store_routing_matrix_paths to the graph worker only.
-        sql+=(root/'supabase/migrations/20261201130000_route_geometry.sql').read_text()
         for functions,role in re.findall(r'GRANT EXECUTE ON FUNCTION\s+(.*?)\s+TO\s+(geolock_\w+)\s*;',sql,re.S):
             grants.setdefault(role,set()).update(re.findall(r'public\.(\w+)\(',functions))
         self.assertEqual(set(RPCS),{'geolock_graph_worker','geolock_planner','geolock_validator'})

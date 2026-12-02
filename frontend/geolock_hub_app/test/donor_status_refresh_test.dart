@@ -145,7 +145,7 @@ void main() {
       'Reconciliation': ['PICKUP_IN_PROGRESS'],
       'At Hub': ['AT_HUB'],
       'Claimed': ['CLAIMED'],
-      'Picked Up': ['PICKUP_IN_PROGRESS'],
+      'Picked Up': ['PICKUP_IN_PROGRESS', 'COLLECTED'],
       'Completed': ['COLLECTED'],
       'Cancelled': ['CANCELLED'],
     };

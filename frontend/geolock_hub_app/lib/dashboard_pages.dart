@@ -783,7 +783,7 @@ class _DonorMyDonationsPageState extends State<DonorMyDonationsPage> {
       _reconciliationFilter => _caseLabel(d) != null,
       'At Hub' => status == 'AT_HUB' || status == 'BATCHED',
       'Claimed' => status == 'CLAIMED',
-      'Picked Up' => status == 'PICKUP_IN_PROGRESS',
+      'Picked Up' => status == 'PICKUP_IN_PROGRESS' || status == 'COLLECTED',
       'Completed' => status == 'COLLECTED',
       'Cancelled' => status == 'CANCELLED',
       _ => true,

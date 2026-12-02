@@ -120,9 +120,9 @@ class GraphCache:
             self.profile['phase']='complete';self._counts=(len(nodes),len(edges));self._notify()
             return self._loaded
 
-    def matrix(self, required_nodes, *, profile=None, paths=None):
+    def matrix(self, required_nodes, *, profile=None):
         check(1<=len(required_nodes)<=100,'MATRIX_SCOPE_REJECTED',422)
         manifest,nodes,edges=self.load()
-        matrix=matrix_from_export(manifest,nodes,edges,required_nodes,profile=profile,paths=paths)
+        matrix=matrix_from_export(manifest,nodes,edges,required_nodes,profile=profile)
         check(all(s=='AVAILABLE' for row in matrix['arc_status'] for s in row),'ROUTE_UNAVAILABLE',422)
         return matrix

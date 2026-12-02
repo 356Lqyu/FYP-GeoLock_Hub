@@ -2,10 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:uuid/uuid.dart';
-import '../handover/handover_acknowledgement.dart';
 import '../routing/claim_coordination.dart';
 import '../routing/reconciliation_status.dart';
-import '../routing/unsuccessful_pickup.dart';
 import 'hub_admin_controller.dart';
 import 'hub_donation_detail_page.dart';
 import 'hub_service.dart';
@@ -259,15 +257,11 @@ class HubListingDetailPage extends StatefulWidget {
   final String batchId;
   final String hubName;
 
-  /// Post-completion handover confirmation reads/answers; live by default.
-  final HandoverAcknowledgementRepository? handoverRepository;
-
   const HubListingDetailPage({
     super.key,
     required this.controller,
     required this.batchId,
     required this.hubName,
-    this.handoverRepository,
   });
 
   @override
@@ -544,12 +538,6 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
             const SizedBox(height: 12),
             if (listing.claimId != null && listing.caseStatus != null)
               _handoverCard(listing, coordination, pending),
-            HandoverAcknowledgementPanel(
-              viewer: HandoverViewer.hubAdmin,
-              hubId: _hub,
-              subjectId: widget.batchId,
-              repository: widget.handoverRepository,
-            ),
             HubCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -676,7 +664,6 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
         ? coordinationStatement(row, 'Source', round)
         : null;
     final canSubmit = row != null && !pending && _canSubmit(row);
-    final reportLine = row == null ? null : unsuccessfulPickupReportLine(row);
     if (!canSubmit) {
       final title = summary?.resolved == true
           ? summary!.status
@@ -740,14 +727,9 @@ class _HubListingDetailPageState extends State<HubListingDetailPage> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            reportLine != null
-                ? '$reportLine Confirm whether the batch is still at the hub. '
-                      'Your answer and the NGO\'s answer decide what happens '
-                      'to the donations.'
-                : 'The pickup was not confirmed before the claim expired. Your answer and the '
-                      'NGO\'s answer decide what happens to the donations.',
-            key: const Key('hub-handover-question'),
+          const Text(
+            'The pickup was not confirmed before the claim expired. Your answer and the '
+            'NGO\'s answer decide what happens to the donations.',
           ),
           if (summary?.counterpartResponded == true)
             const Text('The NGO has submitted a statement.'),

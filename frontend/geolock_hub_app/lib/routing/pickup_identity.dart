@@ -17,33 +17,18 @@ String pickupType(Object? sourceType) => switch (sourceType) {
   _ => 'Unavailable',
 };
 
-/// The pickup's reference exactly as My Claims shows it: the hub batch's
-/// `HB-` reference for a hub collection, the donation's `DN-` reference for a
-/// household pickup (see `donation_reference.dart`). The `batch_id` /
-/// `donation_id` come from the NGO's own claim (`get_my_claim_references` or
-/// the claimed-listing detail), never from the task or listing UUID.
-String? pickupReference(Map<String, dynamic> pickup) =>
-    switch (pickup['source_type']) {
-      'HUB_BATCH' => hubBatchReference(pickup['batch_id']),
-      'DIRECT_DONATION' => donationReference(pickup['donation_id']),
-      _ => null,
-    };
-
-/// Label of [pickupReference] for the pickup's type.
-String pickupReferenceLabel(Object? sourceType) =>
-    sourceType == 'HUB_BATCH' ? 'Batch ref.' : 'Donation ref.';
-
-/// One reference fact for a pickup card. When the batch/donation reference is
-/// not available, says so and keeps the listing reference as a secondary hint.
 Map<String, String> pickupReferenceFacts(Map<String, dynamic> pickup) {
-  final type = pickup['source_type'];
-  final reference = pickupReference(pickup);
-  if (reference != null) return {pickupReferenceLabel(type): reference};
-  final listing = shortRecordReference('LS', pickup['listing_id']);
-  if (type != 'HUB_BATCH' && type != 'DIRECT_DONATION') {
-    return {'Listing ref.': ?listing};
+  final reference = listingReference(pickup);
+  if (reference != null) {
+    return {
+      if (pickup['source_type'] == 'HUB_BATCH')
+        'Batch ref.': reference
+      else
+        'Donation ref.': reference,
+    };
   }
-  return {pickupReferenceLabel(type): 'Unavailable', 'Listing ref.': ?listing};
+  final listing = shortRecordReference('LS', pickup['listing_id']);
+  return {'Listing ref.': ?listing};
 }
 
 class PickupThumbnail extends StatefulWidget {

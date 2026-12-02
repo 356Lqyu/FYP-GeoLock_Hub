@@ -82,17 +82,7 @@ def freeze_graph(*,nodes,edges,snapshot_id,kind,complete,project_ref=None,speed_
     return FrozenGraph(encoded,hashlib.sha256(encoded.encode()).hexdigest())
 
 
-def build_matrix(graph,node_order,*,unavailable_policy='FAIL_SCENARIO',profile=None,paths=None):
-    """Directed all-pairs matrix over node_order.
-
-    paths (optional, display only): a dict the caller supplies. For every
-    AVAILABLE arc between two different nodes it receives
-    paths[(source, target)] = (edge_id, ...), the exact edge sequence this
-    search selected for that cell. It is read from the same settlement state
-    as the distance and time, after the search, and never influences the
-    search, the returned matrix or its digest.
-    """
-    require(paths is None or (type(paths) is dict and not paths),'INVALID_PATH_COLLECTOR')
+def build_matrix(graph,node_order,*,unavailable_policy='FAIL_SCENARIO',profile=None):
     started=perf_counter();stats={'phase':'canonical_decode','searches':[]}
     def mark(phase):
         nonlocal started
@@ -150,10 +140,6 @@ def build_matrix(graph,node_order,*,unavailable_policy='FAIL_SCENARIO',profile=N
         distances.append([float(best[n][0]) if usable(n) else None for n in node_order])
         durations.append([float(best[n][1]) if usable(n) else None for n in node_order])
         statuses.append(['AVAILABLE' if usable(n) else 'UNREACHABLE' if data['complete'] else 'MISSING' for n in node_order])
-        if paths is not None:
-            for n in node_order:
-                if n!=source and usable(n):
-                    paths[(source,n)]=best[n][2]
         stats['searches'].append(dict(settled_nodes=len(settled),discovered_nodes=len(best),
             unsettled_targets=len(remaining),seconds=perf_counter()-search_started))
         if profile:profile(dict(stats))
