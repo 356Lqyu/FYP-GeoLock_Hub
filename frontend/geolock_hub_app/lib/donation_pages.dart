@@ -1,5 +1,6 @@
 import 'routing/claim_coordination.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
@@ -110,12 +111,39 @@ void logDonationPhotoNetworkFailure({
   if (kDebugMode && stackTrace != null) debugPrint('$stackTrace');
 }
 
+/// Bumped after the NGO's operating location is saved, so an Eligible Listings
+/// page that is already open reloads and sees the new eligibility generation.
+final ngoEligibilityRefreshSignal = ValueNotifier<int>(0);
+
+/// Eligibility refresh states from get_my_ngo_eligibility_refresh_status.
+const ngoEligibilityReady = 'READY';
+const ngoEligibilityPending = 'PENDING';
+const ngoEligibilityFailed = 'FAILED';
+const ngoEligibilityLocationRequired = 'LOCATION_REQUIRED';
+
+const eligibleListingsPendingText =
+    'Updating eligible listings for your new location…';
+const eligibleListingsFailedText =
+    'Eligible listings could not be updated for your current location.';
+const eligibleListingsEmptyText =
+    'No eligible listings with a validated road node are available.';
+
 class EligibleListingsPage extends StatefulWidget {
   final int refreshSignal;
   final Widget? notificationAction;
   final Future<Object?> Function()? listingsLoader;
   final Future<bool> Function()? routingLoader;
   final Widget Function(Map<String, dynamic>)? detailsBuilder;
+
+  /// Reads get_my_ngo_eligibility_refresh_status (read only). Tests inject it;
+  /// when only [listingsLoader] is injected the status is taken as READY.
+  final Future<Object?> Function()? eligibilityStatusLoader;
+
+  /// False while this page is a hidden dashboard tab: no polling then.
+  final bool active;
+
+  /// How often a PENDING eligibility refresh is re-checked.
+  final Duration pendingPollInterval;
   const EligibleListingsPage({
     super.key,
     this.refreshSignal = 0,
@@ -123,43 +151,155 @@ class EligibleListingsPage extends StatefulWidget {
     this.listingsLoader,
     this.routingLoader,
     this.detailsBuilder,
+    this.eligibilityStatusLoader,
+    this.active = true,
+    this.pendingPollInterval = const Duration(seconds: 10),
   });
   @override
   State<EligibleListingsPage> createState() => _EligibleListingsPageState();
+}
+
+/// Eligible listings plus, only when there are none, why: the NGO's
+/// eligibility refresh status (null when listings were found). Shared by
+/// Eligible Listings and NGO Home -> Recommended listings.
+class NgoDiscoverResult {
+  const NgoDiscoverResult(this.rows, [this.status]);
+  final List<Map<String, dynamic>> rows;
+  final String? status;
+  bool get pending => rows.isEmpty && status == ngoEligibilityPending;
+}
+
+/// Validates a get_my_ngo_eligibility_refresh_status value from [read].
+/// Read only: never saves the location or creates an eligibility job.
+Future<String> readNgoEligibilityStatus(Future<Object?> Function() read) async {
+  final value = await read();
+  if (value is! String ||
+      !const {
+        ngoEligibilityReady,
+        ngoEligibilityPending,
+        ngoEligibilityFailed,
+        ngoEligibilityLocationRequired,
+      }.contains(value)) {
+    throw const FormatException('Invalid eligibility status response.');
+  }
+  return value;
+}
+
+/// Loads eligible listing rows; when there are none, tells a refresh in
+/// progress apart from a genuine empty result. Without [loadStatus] (tests that
+/// inject only rows) an empty result is taken as READY.
+Future<NgoDiscoverResult> loadNgoDiscoverResult({
+  required Future<List<Map<String, dynamic>>> Function() loadRows,
+  Future<String> Function()? loadStatus,
+}) async {
+  var rows = await loadRows();
+  if (rows.isNotEmpty) return NgoDiscoverResult(rows);
+  if (loadStatus == null) return NgoDiscoverResult(rows, ngoEligibilityReady);
+  final status = await loadStatus();
+  if (status == ngoEligibilityReady) {
+    // The refresh may have completed between the two reads.
+    rows = await loadRows();
+  }
+  return NgoDiscoverResult(rows, status);
 }
 
 class _EligibleListingsPageState extends State<EligibleListingsPage> {
   bool _detailOpen = false;
   final _listingsGate = AsyncRequestGate();
   final _routingGate = AsyncRequestGate();
-  late Future<List<Map<String, dynamic>>> _listings;
+  late Future<NgoDiscoverResult> _listings;
   late Future<bool> _trustedRouting;
+
+  /// The one listings read in flight; refreshes requested meanwhile are
+  /// coalesced into a single follow-up read, so reads never overlap.
+  Future<NgoDiscoverResult>? _inFlight;
+  bool _reloadQueued = false;
+  Timer? _pollTimer;
 
   @override
   void initState() {
     super.initState();
-    _assignRefreshFutures();
+    ngoEligibilityRefreshSignal.addListener(_onLocationChanged);
+    _refresh(notify: false);
   }
 
   @override
   void didUpdateWidget(covariant EligibleListingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.refreshSignal != widget.refreshSignal) _refresh();
+    if (oldWidget.refreshSignal != widget.refreshSignal) {
+      _refresh();
+    } else if (!oldWidget.active && widget.active) {
+      _refresh();
+    }
+    if (!widget.active) _cancelPoll();
   }
 
-  void _assignRefreshFutures() {
-    _listings = _listingsGate.run(_load);
+  @override
+  void dispose() {
+    ngoEligibilityRefreshSignal.removeListener(_onLocationChanged);
+    _cancelPoll();
+    super.dispose();
+  }
+
+  void _onLocationChanged() => _refresh();
+
+  void _cancelPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  /// Poll only while this page is shown: mounted, the visible tab, and not
+  /// covered by another route (such as listing details).
+  bool get _pollAllowed =>
+      mounted &&
+      widget.active &&
+      !_detailOpen &&
+      (ModalRoute.of(context)?.isCurrent ?? true);
+
+  void _refresh({bool fromPoll = false, bool notify = true}) {
+    if (!mounted) return;
+    if (_inFlight != null) {
+      // A poll tick never queues; any other request runs once afterwards.
+      if (!fromPoll) _reloadQueued = true;
+      return;
+    }
+    _cancelPoll();
+    final future = _listingsGate.run(_load);
+    _inFlight = future;
+    _listings = future;
     _trustedRouting = _routingGate.run(_loadTrustedRouting);
+    future.then(
+      (result) => _afterLoad(future, result),
+      onError: (Object _) => _afterLoad(future, null),
+    );
+    if (notify) setState(() {});
   }
 
-  void _refresh() {
-    _assignRefreshFutures();
-    if (mounted) setState(() {});
+  void _afterLoad(Future<NgoDiscoverResult> future, NgoDiscoverResult? result) {
+    if (!mounted || !identical(_inFlight, future)) return;
+    _inFlight = null;
+    if (_reloadQueued) {
+      _reloadQueued = false;
+      _refresh();
+      return;
+    }
+    // PENDING is the only state that is re-checked automatically; READY,
+    // FAILED, LOCATION_REQUIRED and read errors are terminal for polling.
+    if (result?.pending == true && _pollAllowed) {
+      _pollTimer = Timer(widget.pendingPollInterval, () {
+        _pollTimer = null;
+        if (_pollAllowed) _refresh(fromPoll: true);
+      });
+    }
   }
 
   Future<void> _refreshAndWait() async {
     _refresh();
-    await Future.wait([_listings, _trustedRouting]);
+    try {
+      await Future.wait([_listings, _trustedRouting]);
+    } catch (_) {
+      // The error is shown by the FutureBuilder.
+    }
   }
 
   Future<bool> _loadTrustedRouting() async {
@@ -173,17 +313,33 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
     }
   }
 
-  Future<List<Map<String, dynamic>>> _load() async {
+  Future<List<Map<String, dynamic>>> _loadRows() async {
+    final response = widget.listingsLoader == null
+        ? await _db.rpc('discover_eligible_listing_cards_v2')
+        : await widget.listingsLoader!();
+    if (response is! List) {
+      throw const FormatException('Invalid listing response.');
+    }
+    return response
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+  }
+
+  /// Read only. Never saves the location or creates an eligibility job.
+  Future<String> Function()? get _statusReader {
+    final loader = widget.eligibilityStatusLoader;
+    if (loader == null && widget.listingsLoader != null) return null;
+    return () => readNgoEligibilityStatus(
+      loader ?? () => _db.rpc('get_my_ngo_eligibility_refresh_status'),
+    );
+  }
+
+  Future<NgoDiscoverResult> _load() async {
     try {
-      final response = widget.listingsLoader == null
-          ? await _db.rpc('discover_eligible_listing_cards_v2')
-          : await widget.listingsLoader!();
-      if (response is! List) {
-        throw const FormatException('Invalid listing response.');
-      }
-      return response
-          .map((row) => Map<String, dynamic>.from(row as Map))
-          .toList();
+      return await loadNgoDiscoverResult(
+        loadRows: _loadRows,
+        loadStatus: _statusReader,
+      );
     } catch (error) {
       logNgoReadFailure('Eligible listings', error);
       rethrow;
@@ -227,10 +383,68 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
     ),
   );
 
-  Widget _buildListings() => FutureBuilder<List<Map<String, dynamic>>>(
+  /// An empty-state message that can be pulled to refresh and has a visible
+  /// Refresh (or Retry) button.
+  Widget _emptyState({
+    required Key key,
+    required String message,
+    String? detail,
+    bool busy = false,
+    String action = 'Refresh',
+  }) => RefreshIndicator(
+    onRefresh: _refreshAndWait,
+    child: LayoutBuilder(
+      builder: (context, constraints) => ListView(
+        key: key,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: constraints.hasBoundedHeight
+                  ? math.max(0.0, constraints.maxHeight - 48)
+                  : 0.0,
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (busy) ...[
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 16),
+                ],
+                Text(message, textAlign: TextAlign.center),
+                if (detail != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    detail,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  key: const Key('eligible-listings-refresh'),
+                  onPressed: () => _refresh(),
+                  icon: const Icon(Icons.refresh),
+                  label: Text(action),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildListings() => FutureBuilder<NgoDiscoverResult>(
     future: _listings,
     builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
+      // While a PENDING result is re-checked, keep showing the pending state.
+      final keepPending =
+          snapshot.connectionState != ConnectionState.done &&
+          !snapshot.hasError &&
+          snapshot.data?.pending == true;
+      if (snapshot.connectionState != ConnectionState.done && !keepPending) {
         return const Center(child: CircularProgressIndicator());
       }
       if (snapshot.hasError) {
@@ -239,13 +453,34 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
           onRetry: _refresh,
         );
       }
-      final rows = snapshot.data!;
+      final result = snapshot.data!;
+      final rows = result.rows;
       if (rows.isEmpty) {
-        return const Center(
-          child: Text(
-            'No eligible listings with a validated road node are available.',
+        return switch (result.status) {
+          ngoEligibilityPending => _emptyState(
+            key: const Key('eligibility-pending'),
+            message: eligibleListingsPendingText,
+            detail:
+                'This usually takes about a minute. The list refreshes automatically.',
+            busy: true,
           ),
-        );
+          ngoEligibilityFailed => _emptyState(
+            key: const Key('eligibility-failed'),
+            message: eligibleListingsFailedText,
+            detail:
+                'Tap Retry to check again. If it still fails, choose your operating location again in Profile.',
+            action: 'Retry',
+          ),
+          ngoEligibilityLocationRequired => _emptyState(
+            key: const Key('eligibility-location-required'),
+            message:
+                'Set your NGO operating location in Profile to see eligible listings.',
+          ),
+          _ => _emptyState(
+            key: const Key('eligible-listings-empty'),
+            message: eligibleListingsEmptyText,
+          ),
+        };
       }
       return FutureBuilder<bool>(
         future: _trustedRouting,
@@ -267,6 +502,7 @@ class _EligibleListingsPageState extends State<EligibleListingsPage> {
                   onOpen: () async {
                     if (_detailOpen) return;
                     _detailOpen = true;
+                    _cancelPoll();
                     await Navigator.push(
                       context,
                       MaterialPageRoute(
@@ -1972,6 +2208,7 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
   bool _availabilityExitScheduled = false;
   bool _savedAttemptFinished = false;
   String? _rejectionMessage;
+  String? _rejectionTitle;
   int _availabilityGeneration = 0;
   StreamSubscription<AuthState>? _authSubscription;
 
@@ -1989,7 +2226,8 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
-          content: Text(
+          content: _claimNoticeText(
+            _rejectionTitle,
             _rejectionMessage ??
                 'Donation availability changed\nThis donation is no longer available to claim.',
           ),
@@ -2245,6 +2483,7 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       setState(() {
         _claimBusy = false;
         _rejectionMessage = message;
+        _rejectionTitle = null;
         _savedAttemptFinished = savedRequest != null;
       });
       await showDialog<void>(
@@ -2265,7 +2504,8 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       return;
     }
     if (!confirmedSuccess) {
-      _rejectionMessage = claimRejectionMessage(reason);
+      _rejectionTitle = claimRejectionTitle(outcome, reason);
+      _rejectionMessage = claimRejectionNoticeMessage(outcome, reason);
       if (kDebugMode) {
         debugPrint('Claim rejected: $outcome / $reason / $request');
       }
@@ -2286,9 +2526,11 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
         _savedAttemptFinished = savedRequest != null;
       });
       if (savedRequest == null) _refreshAvailability();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(_rejectionMessage!)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: _claimNoticeText(_rejectionTitle, _rejectionMessage!),
+        ),
+      );
       return;
     }
 
@@ -2424,6 +2666,24 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
       ? _buildSavedAttempt()
       : _buildListing(context);
 
+  /// A claim notice: an optional bold title above the explanation. Both lines
+  /// wrap, so they stay readable on narrow screens.
+  Widget _claimNoticeText(String? title, String message) => title == null
+      ? Text(message)
+      : Column(
+          key: const Key('claim-notice'),
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              key: const Key('claim-notice-title'),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Text(message),
+          ],
+        );
+
   Widget _buildSavedAttempt() => Scaffold(
     appBar: AppBar(title: const Text('Saved claim attempt')),
     body: ListView(
@@ -2432,7 +2692,8 @@ class _NgoListingDetailsPageState extends State<NgoListingDetailsPage> {
         const Text(
           'Retry using the original request. The server will return a saved result or check whether this attempt can still be completed.',
         ),
-        if (_rejectionMessage case final String message) Text(message),
+        if (_rejectionMessage case final String message)
+          _claimNoticeText(_rejectionTitle, message),
         FilledButton(
           onPressed: _claimBusy || _savedAttemptFinished ? null : _claim,
           child: Text(_claimBusy ? 'Checking claim…' : 'Retry saved claim'),

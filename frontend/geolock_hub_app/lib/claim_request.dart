@@ -44,6 +44,27 @@ String pickupWindowUnavailableMessage(String? sourceType) =>
     : 'This household pickup cannot finish within the permitted hours before '
           'the claim would expire. Try claiming closer to pickup hours.';
 
+/// claim_listing returns CLAIM_CONFLICT when, under its row lock, the listing
+/// is no longer AVAILABLE: claimed by another NGO, or closed or cancelled. The
+/// backend never says which, or who, so the wording says "may have".
+const claimConflictTitle = 'Claim conflict';
+const claimConflictMessage =
+    'This donation is no longer available to claim. '
+    'Another NGO may have already claimed it.';
+
+/// Bold title for a confirmed claim rejection: only an explicit
+/// CONFLICT / CLAIM_CONFLICT result gets one. Every other result has none.
+String? claimRejectionTitle(String? outcome, String? reason) =>
+    outcome == 'CONFLICT' && reason == 'CLAIM_CONFLICT'
+    ? claimConflictTitle
+    : null;
+
+/// Explanation shown under [claimRejectionTitle] (or alone when it is null).
+String claimRejectionNoticeMessage(String? outcome, String? reason) =>
+    claimRejectionTitle(outcome, reason) != null
+    ? claimConflictMessage
+    : claimRejectionMessage(reason);
+
 String claimRejectionMessage(String? reason) => switch (reason) {
   'CLAIM_CONFLICT' => 'This listing is no longer available to claim.',
   'LISTING_EXPIRED' => 'This listing has expired.',
