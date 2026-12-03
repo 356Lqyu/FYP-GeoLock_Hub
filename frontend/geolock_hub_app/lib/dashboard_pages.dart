@@ -192,10 +192,15 @@ class _RoleNavigationShellState extends State<RoleNavigationShell> {
   Widget _ngoTab(int index, Widget? notificationAction) {
     final signal = _ngoTabRefreshSignals[index];
     return switch (index) {
-      0 => NgoHomePage(refreshSignal: signal, showHeader: false),
+      0 => NgoHomePage(
+        refreshSignal: signal,
+        showHeader: false,
+        active: _index == 0,
+      ),
       1 => EligibleListingsPage(
         refreshSignal: signal,
         notificationAction: notificationAction,
+        active: _index == 1,
       ),
       2 => MyClaimsPage(
         refreshSignal: signal,
@@ -1032,6 +1037,16 @@ class NgoHomePage extends StatefulWidget {
   final Future<bool> Function()? routingLoader;
   final Future<String?> Function()? ngoNameLoader;
 
+  /// Reads get_my_ngo_eligibility_refresh_status (read only). Tests inject it;
+  /// when only [listingsLoader] is injected the status is taken as READY.
+  final Future<Object?> Function()? eligibilityStatusLoader;
+
+  /// False while Home is a hidden dashboard tab: no polling then.
+  final bool active;
+
+  /// How often a PENDING eligibility refresh is re-checked.
+  final Duration pendingPollInterval;
+
   const NgoHomePage({
     super.key,
     this.refreshSignal = 0,
@@ -1040,6 +1055,9 @@ class NgoHomePage extends StatefulWidget {
     this.claimsLoader,
     this.routingLoader,
     this.ngoNameLoader,
+    this.eligibilityStatusLoader,
+    this.active = true,
+    this.pendingPollInterval = const Duration(seconds: 10),
   });
   @override
   State<NgoHomePage> createState() => _NgoHomePageState();
@@ -1053,14 +1071,22 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
   StreamSubscription<AuthState>? _authSubscription;
   final _routingGate = AsyncRequestGate();
   final _nameGate = AsyncRequestGate();
-  late Future<List<Map<String, dynamic>>> _listings;
+  late Future<NgoDiscoverResult> _listings;
   late Future<bool> _trustedRouting;
   late Future<String?> _ngoName;
+
+  /// The one recommendations read in flight; requests made meanwhile are
+  /// coalesced into a single follow-up read, so reads never overlap and a
+  /// late response can never replace a newer one.
+  Future<NgoDiscoverResult>? _listingsInFlight;
+  bool _listingsReloadQueued = false;
+  Timer? _pollTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ngoEligibilityRefreshSignal.addListener(_onLocationChanged);
     _claimReader = ClaimCardsController(
       load: () async {
         try {
@@ -1086,7 +1112,71 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(covariant NgoHomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.refreshSignal != widget.refreshSignal) _refresh();
+    if (oldWidget.refreshSignal != widget.refreshSignal) {
+      _refresh();
+    } else if (!oldWidget.active && widget.active) {
+      _reloadListings();
+    }
+    if (!widget.active) _cancelPoll();
+  }
+
+  /// A saved NGO location clears eligibility: reload the recommendations.
+  void _onLocationChanged() => _reloadListings();
+
+  void _cancelPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  /// Poll only while Home is shown: mounted, the visible tab, and not covered
+  /// by another route (such as listing details).
+  bool get _pollAllowed =>
+      mounted &&
+      widget.active &&
+      !_listingDetailOpen &&
+      (ModalRoute.of(context)?.isCurrent ?? true);
+
+  /// Starts a recommendations read unless one is running. A poll tick never
+  /// queues; any other request runs once after the current read.
+  void _startListingsRead({bool fromPoll = false}) {
+    if (_listingsInFlight != null) {
+      if (!fromPoll) _listingsReloadQueued = true;
+      return;
+    }
+    _cancelPoll();
+    final future = _listingsGate.run(_loadListings);
+    _listingsInFlight = future;
+    _listings = future;
+    future.then(
+      (result) => _afterListings(future, result),
+      onError: (Object _) => _afterListings(future, null),
+    );
+  }
+
+  void _reloadListings({bool fromPoll = false}) {
+    if (!mounted) return;
+    _startListingsRead(fromPoll: fromPoll);
+    setState(() {});
+  }
+
+  void _afterListings(
+    Future<NgoDiscoverResult> future,
+    NgoDiscoverResult? result,
+  ) {
+    if (!mounted || !identical(_listingsInFlight, future)) return;
+    _listingsInFlight = null;
+    if (_listingsReloadQueued) {
+      _listingsReloadQueued = false;
+      _reloadListings();
+      return;
+    }
+    // PENDING is the only state re-checked automatically.
+    if (result?.pending == true && _pollAllowed) {
+      _pollTimer = Timer(widget.pendingPollInterval, () {
+        _pollTimer = null;
+        if (_pollAllowed) _reloadListings(fromPoll: true);
+      });
+    }
   }
 
   @override
@@ -1101,13 +1191,15 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    ngoEligibilityRefreshSignal.removeListener(_onLocationChanged);
+    _cancelPoll();
     _authSubscription?.cancel();
     _claimReader.dispose();
     super.dispose();
   }
 
   void _assignRefreshFutures() {
-    _listings = _listingsGate.run(_loadListings);
+    _startListingsRead();
     _claimsRefresh = _claimReader.refresh();
     _trustedRouting = _routingGate.run(_loadTrustedRouting);
     _ngoName = _nameGate.run(_loadNgoName);
@@ -1130,20 +1222,36 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
     return profile is Map ? profile['ngo_name']?.toString() : null;
   }
 
-  Future<List<Map<String, dynamic>>> _loadListings() async {
+  Future<List<Map<String, dynamic>>> _loadRows() async {
     // The card RPC returns the fields rendered by ListingPreviewCard. The
     // legacy discover_eligible_listings RPC omits titles, images and routing
     // readiness, so using it here produced incomplete dashboard cards.
+    final rows = widget.listingsLoader == null
+        ? await _dashboardDb.rpc('discover_eligible_listing_cards_v2')
+        : await widget.listingsLoader!();
+    if (rows is! List) {
+      throw const FormatException(
+        'Listing discovery returned an invalid response.',
+      );
+    }
+    return rows.map((r) => Map<String, dynamic>.from(r as Map)).toList();
+  }
+
+  /// Read only. Never saves the location or creates an eligibility job.
+  Future<String> Function()? get _statusReader {
+    final loader = widget.eligibilityStatusLoader;
+    if (loader == null && widget.listingsLoader != null) return null;
+    return () => readNgoEligibilityStatus(
+      loader ?? () => _dashboardDb.rpc('get_my_ngo_eligibility_refresh_status'),
+    );
+  }
+
+  Future<NgoDiscoverResult> _loadListings() async {
     try {
-      final rows = widget.listingsLoader == null
-          ? await _dashboardDb.rpc('discover_eligible_listing_cards_v2')
-          : await widget.listingsLoader!();
-      if (rows is! List) {
-        throw const FormatException(
-          'Listing discovery returned an invalid response.',
-        );
-      }
-      return rows.map((r) => Map<String, dynamic>.from(r as Map)).toList();
+      return await loadNgoDiscoverResult(
+        loadRows: _loadRows,
+        loadStatus: _statusReader,
+      );
     } catch (error) {
       logNgoReadFailure('Dashboard recommendations', error);
       rethrow;
@@ -1193,7 +1301,7 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
         const SizedBox(height: 12),
         ListenableBuilder(
           listenable: _claimReader,
-          builder: (context, _) => FutureBuilder<List<Map<String, dynamic>>>(
+          builder: (context, _) => FutureBuilder<NgoDiscoverResult>(
             future: _listings,
             builder: (context, l) {
               if (_claimReader.error != null || l.hasError) {
@@ -1203,8 +1311,12 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
                   onRetry: _refresh,
                 );
               }
+              // While a PENDING result is re-checked, keep showing "Updating".
+              final keepPending =
+                  l.connectionState != ConnectionState.done &&
+                  l.data?.pending == true;
               if (_claimReader.loading ||
-                  l.connectionState != ConnectionState.done ||
+                  (l.connectionState != ConnectionState.done && !keepPending) ||
                   !l.hasData) {
                 return const DashboardLoadingCard(height: 116);
               }
@@ -1220,8 +1332,11 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
                     children: [
                       Expanded(
                         child: DashboardStatCard(
+                          key: const Key('home-discovery-results'),
                           label: 'Discovery results',
-                          value: '${l.data!.length}',
+                          value: l.data!.pending
+                              ? 'Updating'
+                              : '${l.data!.rows.length}',
                           icon: Icons.search,
                           wrapLabel: true,
                         ),
@@ -1277,7 +1392,7 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
             MaterialPageRoute(builder: (_) => const EligibleListingsPage()),
           ),
         ),
-        FutureBuilder<List<Map<String, dynamic>>>(
+        FutureBuilder<NgoDiscoverResult>(
           future: _listings,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
@@ -1286,26 +1401,55 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
                 onRetry: _refresh,
               );
             }
-            if (snapshot.connectionState != ConnectionState.done ||
+            // Older recommendation cards are never shown while a newer read
+            // runs; only an earlier PENDING state stays on screen.
+            final keepPending =
+                snapshot.connectionState != ConnectionState.done &&
+                snapshot.data?.pending == true;
+            if ((snapshot.connectionState != ConnectionState.done &&
+                    !keepPending) ||
                 !snapshot.hasData) {
               return const DashboardLoadingCard(height: 96);
             }
-            if (snapshot.data!.isEmpty) {
-              return const EmptyStateCard(
-                icon: Icons.search_off,
-                title: 'No eligible listings returned',
-                message:
-                    'Listings depend on a verified NGO location and current backend eligibility.',
-              );
+            final result = snapshot.data!;
+            if (result.rows.isEmpty) {
+              return switch (result.status) {
+                ngoEligibilityPending => _HomeEligibilityPendingCard(
+                  onRefresh: () => _reloadListings(),
+                ),
+                ngoEligibilityFailed => EmptyStateCard(
+                  key: const Key('home-eligibility-failed'),
+                  icon: Icons.error_outline,
+                  title: eligibleListingsFailedText,
+                  message:
+                      'Tap Retry to check again. If it still fails, choose your operating location again in Profile.',
+                  actionLabel: 'Retry',
+                  onAction: () => _reloadListings(),
+                ),
+                ngoEligibilityLocationRequired => const EmptyStateCard(
+                  key: Key('home-eligibility-location-required'),
+                  icon: Icons.location_off_outlined,
+                  title: 'NGO operating location required',
+                  message:
+                      'Set your NGO operating location in Profile to see eligible listings.',
+                ),
+                _ => const EmptyStateCard(
+                  icon: Icons.search_off,
+                  title: 'No eligible listings returned',
+                  message:
+                      'Listings depend on a verified NGO location and current backend eligibility.',
+                ),
+              };
             }
             return Column(
               children: [
-                for (final row in snapshot.data!.take(3))
+                for (final row in result.rows.take(3))
                   ListingPreviewCard(
                     row: row,
                     onTap: () async {
                       if (_listingDetailOpen) return;
                       _listingDetailOpen = true;
+                      _cancelPoll();
                       await Navigator.push(
                         context,
                         MaterialPageRoute(
@@ -1328,6 +1472,48 @@ class _NgoHomePageState extends State<NgoHomePage> with WidgetsBindingObserver {
           },
         ),
       ],
+    ),
+  );
+}
+
+/// Home -> Recommended listings while the NGO's eligibility refresh is
+/// PENDING: progress, explanation and a read-only Refresh.
+class _HomeEligibilityPendingCard extends StatelessWidget {
+  const _HomeEligibilityPendingCard({required this.onRefresh});
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    key: const Key('home-eligibility-pending'),
+    child: Padding(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        children: [
+          const SizedBox(
+            width: 28,
+            height: 28,
+            child: CircularProgressIndicator(strokeWidth: 3),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            eligibleListingsPendingText,
+            style: TextStyle(fontWeight: FontWeight.w700),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'This usually takes about a minute. Recommendations refresh automatically.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const Key('home-eligibility-refresh'),
+            onPressed: onRefresh,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Refresh'),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -1844,7 +2030,8 @@ class _HubHeaderCard extends StatelessWidget {
                             icon: Icons.info_outline,
                             iconColor: HubColors.amber,
                             label: 'Not set',
-                            value: 'Add your opening hours and the categories you accept.',
+                            value:
+                                'Add your opening hours and the categories you accept.',
                           ),
                   ),
                   const SizedBox(width: 12),
@@ -2560,6 +2747,8 @@ class _RoleProfilePageState extends State<RoleProfilePage> {
             ),
           ),
         );
+        // An open Eligible Listings page reloads and shows the pending state.
+        ngoEligibilityRefreshSignal.value++;
         _refresh();
       }
     } catch (error) {

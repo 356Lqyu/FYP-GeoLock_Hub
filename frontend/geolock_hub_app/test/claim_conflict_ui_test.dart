@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:geolock_hub_app/claim_request.dart';
 import 'package:geolock_hub_app/donation_pages.dart';
 
 const listing = <String, dynamic>{
@@ -132,7 +134,10 @@ void main() {
       pending.complete(windowRefusal);
       await t.pumpAndSettle();
 
-      expect(find.byKey(const Key('pickup-window-unavailable')), findsOneWidget);
+      expect(
+        find.byKey(const Key('pickup-window-unavailable')),
+        findsOneWidget,
+      );
       expect(find.text('Pickup not available yet'), findsOneWidget);
       expect(
         find.text(
@@ -192,20 +197,18 @@ void main() {
       expect(find.text('Pickup not available yet'), findsNothing);
     });
 
-    testWidgets('an unconfirmed outcome is not shown as a pickup-time refusal', (
-      t,
-    ) async {
-      final h = Harness()
-        ..send = (() async => {
-          'outcome': 'INELIGIBLE',
-          'reason_code': null,
-        });
-      await mount(t, h);
-      await t.tap(claim);
-      await t.pumpAndSettle();
-      expect(find.text('Pickup not available yet'), findsNothing);
-      expect(find.textContaining('outcome is unconfirmed'), findsOneWidget);
-    });
+    testWidgets(
+      'an unconfirmed outcome is not shown as a pickup-time refusal',
+      (t) async {
+        final h = Harness()
+          ..send = (() async => {'outcome': 'INELIGIBLE', 'reason_code': null});
+        await mount(t, h);
+        await t.tap(claim);
+        await t.pumpAndSettle();
+        expect(find.text('Pickup not available yet'), findsNothing);
+        expect(find.textContaining('outcome is unconfirmed'), findsOneWidget);
+      },
+    );
   });
 
   testWidgets('routing rejection displays its typed reason', (t) async {
@@ -260,7 +263,12 @@ void main() {
     await t.pumpAndSettle();
     expect(b.successes, 0);
     expect(enabled(t), isFalse);
+    // Hedged wording only: no claimant identity and no raw backend code.
+    expect(find.text('Claim conflict'), findsOneWidget);
+    expect(find.text(claimConflictMessage), findsOneWidget);
+    expect(find.textContaining('may have already claimed'), findsOneWidget);
     expect(find.textContaining('claimed by another NGO'), findsNothing);
+    expect(find.textContaining('ngo-a'), findsNothing);
     expect(find.textContaining('CLAIM_CONFLICT'), findsNothing);
   });
 
@@ -297,70 +305,73 @@ void main() {
     },
   );
 
-  testWidgets('eligible batch descriptions belong to their donation at 320 px', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(320, 1600);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final batch = {...listing, 'source_type': 'HUB_BATCH', 'title': 'Batch'};
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.2)),
-          child: child!,
+  testWidgets(
+    'eligible batch descriptions belong to their donation at 320 px',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final batch = {...listing, 'source_type': 'HUB_BATCH', 'title': 'Batch'};
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.2)),
+            child: child!,
+          ),
+          home: NgoListingDetailsPage(
+            listing: batch,
+            identity: () => 'ngo-a',
+            routingLoader: () async => true,
+            listingsLoader: () async => [batch],
+            detailsLoader: () async => {
+              'images': <Map<String, dynamic>>[],
+              'listing_discovered_available': true,
+              'progress_status': 'PUBLISHED',
+              'constituents': <Map<String, dynamic>>[
+                for (final (title, description) in [
+                  ('Rice', 'Four unopened bags of rice.'),
+                  ('Beans', 'Three unopened bags of beans.'),
+                  ('Other', ' \t'),
+                ])
+                  {
+                    'donation_id': title,
+                    'title': title,
+                    'donation_description': description,
+                    'total_weight_kg': 5,
+                  },
+              ],
+            },
+          ),
         ),
-        home: NgoListingDetailsPage(
-          listing: batch,
-          identity: () => 'ngo-a',
-          routingLoader: () async => true,
-          listingsLoader: () async => [batch],
-          detailsLoader: () async => {
-            'images': <Map<String, dynamic>>[],
-            'listing_discovered_available': true,
-            'progress_status': 'PUBLISHED',
-            'constituents': <Map<String, dynamic>>[
-              for (final (title, description) in [
-                ('Rice', 'Four unopened bags of rice.'),
-                ('Beans', 'Three unopened bags of beans.'),
-                ('Other', ' \t'),
-              ])
-                {
-                  'donation_id': title,
-                  'title': title,
-                  'donation_description': description,
-                  'total_weight_kg': 5,
-                },
-            ],
-          },
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    for (final (title, description) in [
-      ('Rice', 'Four unopened bags of rice.'),
-      ('Beans', 'Three unopened bags of beans.'),
-      ('Other', null),
-    ]) {
-      final titleFinder = find.text(title);
-      await tester.scrollUntilVisible(titleFinder, 200);
-      final tile = find.ancestor(
-        of: titleFinder,
-        matching: find.byType(ExpansionTile),
       );
-      await tester.tap(titleFinder);
       await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: tile,
-          matching: find.text(description ?? 'Description'),
-        ),
-        description == null ? findsNothing : findsOneWidget,
-      );
-    }
-    expect(tester.takeException(), isNull);
-  });
+      for (final (title, description) in [
+        ('Rice', 'Four unopened bags of rice.'),
+        ('Beans', 'Three unopened bags of beans.'),
+        ('Other', null),
+      ]) {
+        final titleFinder = find.text(title);
+        await tester.scrollUntilVisible(titleFinder, 200);
+        final tile = find.ancestor(
+          of: titleFinder,
+          matching: find.byType(ExpansionTile),
+        );
+        await tester.tap(titleFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: tile,
+            matching: find.text(description ?? 'Description'),
+          ),
+          description == null ? findsNothing : findsOneWidget,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('trusted refresh confirms unavailable and clears terminal UUID', (
     t,
@@ -654,12 +665,231 @@ void main() {
     await t.tap(claim);
     await t.pumpAndSettle();
     expect(find.byType(NgoListingDetailsPage), findsNothing);
+    // First attempt: details close and Discover shows the titled notice.
+    expect(find.text('Claim conflict'), findsOneWidget);
+    expect(find.text(claimConflictMessage), findsOneWidget);
     expect(
       find.text('This listing is no longer available to claim.'),
-      findsOneWidget,
+      findsNothing,
     );
     expect(discoveryReads, 2);
     expect(find.textContaining('Food donation'), findsNothing);
     expect(find.textContaining('No eligible listings'), findsOneWidget);
+  });
+
+  group('Claim conflict notice', () {
+    Finder title() => find.text('Claim conflict');
+
+    testWidgets(
+      'CONFLICT / CLAIM_CONFLICT shows a bold title and the message',
+      (t) async {
+        // A real CLAIM_CONFLICT means the locked listing is no longer
+        // AVAILABLE, so the trusted refresh that follows no longer lists it.
+        final h = Harness();
+        h.send = () async {
+          h.available = false;
+          return conflict;
+        };
+        await mount(t, h);
+        await t.tap(claim);
+        await t.pumpAndSettle();
+        expect(title(), findsOneWidget);
+        expect(find.text(claimConflictMessage), findsOneWidget);
+        expect(t.widget<Text>(title()).style?.fontWeight, FontWeight.bold);
+        // Title above the explanation, inside the SnackBar.
+        expect(
+          find.descendant(of: find.byType(SnackBar), matching: title()),
+          findsOneWidget,
+        );
+        expect(
+          t.getTopLeft(title()).dy,
+          lessThan(t.getTopLeft(find.text(claimConflictMessage)).dy),
+        );
+        expect(find.textContaining('CLAIM_CONFLICT'), findsNothing);
+        expect(h.successes, 0);
+        expect(enabled(t), isFalse);
+      },
+    );
+
+    testWidgets('a replayed CLAIM_CONFLICT shows the same notice', (t) async {
+      final h = Harness()..send = (() async => {...conflict, 'replayed': true});
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(title(), findsOneWidget);
+      expect(find.text(claimConflictMessage), findsOneWidget);
+      expect(h.requests.length, 1);
+    });
+
+    testWidgets(
+      'a saved retry that returns CLAIM_CONFLICT finishes the attempt',
+      (t) async {
+        const request = 'saved-request';
+        SharedPreferences.setMockInitialValues({key: request});
+        final h = Harness()
+          ..available = false
+          ..send = (() async => {...conflict, 'replayed': true});
+        await t.pumpWidget(MaterialApp(home: h.page(savedRequestId: request)));
+        final retry = find.widgetWithText(FilledButton, 'Retry saved claim');
+        await t.tap(retry);
+        await t.pumpAndSettle();
+        expect(h.requests, [request]);
+        expect(h.reads, 0, reason: 'saved retry does not rediscover');
+        // Shown on the page and in the SnackBar.
+        expect(title(), findsNWidgets(2));
+        expect(find.text(claimConflictMessage), findsNWidgets(2));
+        expect(t.widget<FilledButton>(retry).onPressed, isNull);
+        expect(h.successes, 0);
+      },
+    );
+
+    for (final (outcome, reason, expected) in <(String, String, String)>[
+      ('CONFLICT', 'LISTING_EXPIRED', 'This listing has expired.'),
+      ('CONFLICT', 'LISTING_NOT_FOUND', 'This listing is no longer available.'),
+      (
+        'CONFLICT',
+        'DONATION_NOT_READY',
+        'This donation is no longer ready for pickup.',
+      ),
+      (
+        'INELIGIBLE',
+        'ROUTE_UNAVAILABLE',
+        'No directed road route is available for this listing.',
+      ),
+      (
+        'CONFLICT',
+        'SOMETHING_NEW',
+        'The database declined this claim. Refresh before trying again.',
+      ),
+      // The title needs both the CONFLICT outcome and the CLAIM_CONFLICT code.
+      (
+        'INELIGIBLE',
+        'CLAIM_CONFLICT',
+        'This listing is no longer available to claim.',
+      ),
+    ]) {
+      testWidgets('$outcome / $reason keeps its own message, no title', (
+        t,
+      ) async {
+        final h = Harness()
+          ..send = (() async => {'outcome': outcome, 'reason_code': reason});
+        await mount(t, h);
+        await t.tap(claim);
+        await t.pumpAndSettle();
+        expect(title(), findsNothing);
+        expect(find.text(claimConflictMessage), findsNothing);
+        expect(find.text(expected), findsOneWidget);
+      });
+    }
+
+    testWidgets('PICKUP_WINDOW_UNAVAILABLE keeps its dialog, no title', (
+      t,
+    ) async {
+      final h = Harness()
+        ..send = (() async => {
+          'outcome': 'INELIGIBLE',
+          'reason_code': 'PICKUP_WINDOW_UNAVAILABLE',
+        });
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(find.text('Pickup not available yet'), findsOneWidget);
+      expect(title(), findsNothing);
+    });
+
+    testWidgets('CONFLICT without a reason stays unconfirmed, no title', (
+      t,
+    ) async {
+      final h = Harness()..send = (() async => {'outcome': 'CONFLICT'});
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(title(), findsNothing);
+      expect(
+        find.textContaining('Claim outcome is unconfirmed.'),
+        findsOneWidget,
+      );
+      expect(
+        (await SharedPreferences.getInstance()).getString(key),
+        h.requests.single,
+      );
+    });
+
+    testWidgets('an uncertain network error keeps its message and UUID', (
+      t,
+    ) async {
+      final h = Harness()
+        ..send = (() async => throw TimeoutException('network secret'));
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(title(), findsNothing);
+      expect(
+        find.textContaining('Claim outcome is unconfirmed.'),
+        findsOneWidget,
+      );
+      expect(
+        (await SharedPreferences.getInstance()).getString(key),
+        h.requests.single,
+      );
+    });
+
+    testWidgets('a rollback receipt keeps its message and UUID', (t) async {
+      final h = Harness()
+        ..send = (() async => {
+          'outcome': 'ERROR',
+          'reason_code': 'CLAIM_TRANSACTION_ROLLED_BACK',
+          'rollback_confirmed': true,
+          'failure_audit_id': 'receipt',
+        });
+      await mount(t, h);
+      await t.tap(claim);
+      await t.pumpAndSettle();
+      expect(title(), findsNothing);
+      expect(find.textContaining('database rolled back'), findsOneWidget);
+      expect(
+        (await SharedPreferences.getInstance()).getString(key),
+        h.requests.single,
+      );
+    });
+
+    for (final (width, scale) in [(320.0, 1.0), (320.0, 1.3), (360.0, 1.3)]) {
+      testWidgets(
+        'the notice is fully readable at ${width.toInt()} px, ${scale}x text',
+        (t) async {
+          t.view.physicalSize = Size(width, 1600);
+          t.view.devicePixelRatio = 1;
+          addTearDown(t.view.resetPhysicalSize);
+          addTearDown(t.view.resetDevicePixelRatio);
+          final h = Harness()..send = (() async => conflict);
+          await t.pumpWidget(
+            MaterialApp(
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(scale)),
+                child: child!,
+              ),
+              home: h.page(),
+            ),
+          );
+          await t.pumpAndSettle();
+          await t.ensureVisible(claim);
+          await t.tap(claim);
+          await t.pumpAndSettle();
+          for (final text in [title(), find.text(claimConflictMessage)]) {
+            expect(text, findsOneWidget);
+            expect(
+              t.renderObject<RenderParagraph>(text).didExceedMaxLines,
+              isFalse,
+            );
+            final rect = t.getRect(text);
+            expect(rect.left, greaterThanOrEqualTo(0));
+            expect(rect.right, lessThanOrEqualTo(width));
+          }
+          expect(t.takeException(), isNull);
+        },
+      );
+    }
   });
 }
