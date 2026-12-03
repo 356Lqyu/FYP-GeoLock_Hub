@@ -10,6 +10,7 @@ import 'ngo_routing_repository.dart';
 import 'pickup_identity.dart';
 import 'route_geometry.dart';
 import 'route_display_formatters.dart';
+import 'stop_timing_labels.dart';
 
 typedef RoutingMapBuilder = Widget Function(Set<Marker> markers);
 
@@ -158,6 +159,14 @@ class SharedPickupStopsSheet extends StatelessWidget {
               'Each pickup is collected and completed separately from its own stop.',
               style: theme.textTheme.bodySmall,
             ),
+            // Only for an unbroken run of stops; separate visits to the same
+            // place are not described as one continuous visit.
+            if (consecutiveStopNumbers(group.numbers))
+              Text(
+                sameLocationSequenceText,
+                key: const Key('shared-pickup-sequence'),
+                style: theme.textTheme.bodySmall,
+              ),
             const SizedBox(height: 8),
             Flexible(
               child: ListView(

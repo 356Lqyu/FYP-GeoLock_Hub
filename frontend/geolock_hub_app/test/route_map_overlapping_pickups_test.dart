@@ -195,6 +195,10 @@ void main() {
         final sheet = find.byKey(const Key('shared-pickup-sheet'));
         expect(sheet, findsOneWidget);
         expect(find.text('2 stops at this location'), findsOneWidget);
+        expect(
+          find.text('Pickups at this location are handled one after another.'),
+          findsOneWidget,
+        );
         expect(find.text('Stop 2 · Donation 2'), findsOneWidget);
         expect(find.text('Stop 3 · Donation 3'), findsOneWidget);
         expect(find.text('Stop 1 · Donation 1'), findsNothing);
@@ -252,6 +256,8 @@ void main() {
       markers['pickup-1-3']!.onTap!();
       await tester.pumpAndSettle();
       expect(find.text('2 stops at this location'), findsOneWidget);
+      // Stops 1 and 3 are separate visits, not one continuous stay.
+      expect(find.byKey(const Key('shared-pickup-sequence')), findsNothing);
       expect(find.byKey(const Key('shared-pickup-stop-2')), findsNothing);
       expect(find.textContaining('Donation 2'), findsNothing);
       expect(find.textContaining('Jalan 2'), findsNothing);

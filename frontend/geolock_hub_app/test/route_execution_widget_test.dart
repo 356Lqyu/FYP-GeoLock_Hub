@@ -373,7 +373,10 @@ void main() {
     await open(tester, l);
     expect(find.text('Start Route'), findsOneWidget);
     expect(find.text('Start pickup'), findsNothing);
-    expect(find.text('Planned arrival'), findsNWidgets(3));
+    // All three synthetic stops share one pickup point, so only the first
+    // keeps "Planned arrival"; the later ones are scheduled pickup times.
+    expect(find.text('Planned arrival'), findsOneWidget);
+    expect(find.text('Scheduled pickup time'), findsNWidgets(2));
     await tester.tap(find.text('Start Route'));
     await tester.pumpAndSettle();
     expect(l.writes, ['start:0']);

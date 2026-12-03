@@ -181,7 +181,9 @@ String routeStopLabel(
   bool? leaseIsExpired,
   String? blockedNextTaskId,
 }) {
-  if (stop['detached'] == true) return 'Removed from route — claim kept';
+  // Display text only: the backend state stays `detached: true`, and the card
+  // explains below the details that the claim is still active.
+  if (stop['detached'] == true) return 'Removed from route';
   if (stop['lease_expired_pending_recovery'] == true) {
     return GeoLockStatusText.expiredAwaitingRecovery;
   }

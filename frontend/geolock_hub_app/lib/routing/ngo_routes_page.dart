@@ -20,6 +20,7 @@ import 'route_execution_controller.dart';
 import 'reconciliation_status.dart';
 import 'routing_policy_display.dart';
 import 'route_geometry.dart';
+import 'stop_timing_labels.dart';
 import '../ui/geolock_role_style.dart';
 import '../ui/donation_card_content.dart';
 import '../ui/pickup_type_badge.dart';
@@ -1897,6 +1898,8 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         stop['detached'] != true &&
         stop['projected_completion'] != null &&
         stop['task_status'] != 'COLLECTED';
+    // Labels only: the stored planned and projected timestamps are unchanged.
+    final timing = stopTimingLabel(stop, routingRows(_route?['stops'] ?? []));
     final current = _currentStop;
     final isCurrent =
         !_isTerminal &&
@@ -1941,9 +1944,11 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
             ...pickupReferenceFacts(pickup),
             'Pickup type': pickupType(stop['source_type']),
             'Weight': '${routeLoadText(stop['load_kg'])} kg',
-            'Planned arrival': routeMytTime(stop['planned_arrival']),
+            timing.label: routeMytTime(stop['planned_arrival']),
             if (showProjection)
-              'Projected finish': routeMytTime(stop['projected_completion']),
+              expectedPickupDoneLabel: routeMytTime(
+                stop['projected_completion'],
+              ),
             if (showProjection)
               'Claim deadline': routeMytTime(stop['lease_deadline']),
           },
@@ -1951,6 +1956,14 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
               ? Key('stop-projection-${stop['task_id']}')
               : null,
         ),
+        if (timing.sameLocationNote case final note?) ...[
+          const SizedBox(height: 4),
+          Text(
+            note,
+            key: Key('stop-same-location-${stop['task_id']}'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
         if (isCurrent) ...[
           const SizedBox(height: 8),
           Text(address.isEmpty ? 'Address unavailable' : address),
@@ -2446,11 +2459,13 @@ class _RouteDetailHeading extends StatelessWidget {
     builder: (context, constraints) => Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // The title wraps onto more lines so the badge keeps its full width.
         Expanded(child: Text(title, style: geoTitleStyle(context))),
         const SizedBox(width: 8),
         ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: constraints.maxWidth * .58),
-          child: GeoStatusChip(status, tone: tone),
+          key: const Key('route-stop-status-badge'),
+          constraints: BoxConstraints(maxWidth: constraints.maxWidth * .7),
+          child: GeoStatusChip(status, tone: tone, wrapLabel: true),
         ),
       ],
     ),

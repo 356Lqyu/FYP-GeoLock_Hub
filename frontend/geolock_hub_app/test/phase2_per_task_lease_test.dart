@@ -66,8 +66,9 @@ class LeaseLane {
       'can_close':
           !closed &&
           !dispatched &&
-          [for (var i = 0; i < 3; i++) detached[i] || states[i] == 'COLLECTED']
-              .every((x) => x),
+          [
+            for (var i = 0; i < 3; i++) detached[i] || states[i] == 'COLLECTED',
+          ].every((x) => x),
       'closure_outcome': 'COMPLETED',
       'stops': [
         for (var i = 0; i < 3; i++)
@@ -82,12 +83,17 @@ class LeaseLane {
             'detached': detached[i],
             if (!detached[i]) ...{
               'projected_completion': '2026-11-18T01:3$i:00Z',
-              'lease_deadline': i == 2 ? '2026-11-18T01:30:00Z' : '2026-11-18T05:00:00Z',
+              'lease_deadline': i == 2
+                  ? '2026-11-18T01:30:00Z'
+                  : '2026-11-18T05:00:00Z',
               'projected_feasible': !(i == 2 && stop3Infeasible),
               'projection_reason': i == 2 && stop3Infeasible ? 'LEASE' : null,
             },
             'can_detach':
-                i == 2 && stop3Infeasible && !detached[i] && states[i] == 'PLANNED',
+                i == 2 &&
+                stop3Infeasible &&
+                !detached[i] &&
+                states[i] == 'PLANNED',
             'can_start':
                 !dispatched && !_blocked && cur == i && states[i] == 'PLANNED',
             'can_complete': states[i] == 'DISPATCHED',
@@ -210,10 +216,15 @@ void main() {
       // server_now 09:10, lease-limited deadline 09:35 (not the 10:00 window).
       expect(text, startsWith('Start by '));
       expect(text, contains('24 min'));
-      expect(find.text('Limited by a claim deadline in this route.'), findsOneWidget);
+      expect(
+        find.text('Limited by a claim deadline in this route.'),
+        findsOneWidget,
+      );
       expect(
         tester
-            .widget<FilledButton>(find.byKey(const Key('start-generated-route')))
+            .widget<FilledButton>(
+              find.byKey(const Key('start-generated-route')),
+            )
             .onPressed,
         isNotNull,
       );
@@ -262,22 +273,27 @@ void main() {
         'LEASE_EXPIRED_RECOVERY_REQUIRED',
         'DISPATCH_WINDOW_OR_LEASE_EXPIRED',
       ]) {
-        final text = routingError(PostgrestException(message: code, code: 'P0001'));
+        final text = routingError(
+          PostgrestException(message: code, code: 'P0001'),
+        );
         expect(text, isNot(contains('Database did not confirm')), reason: code);
       }
     });
   });
 
   group('repository.detachStop', () {
-    test('saves the request first, sends once and validates the receipt', () async {
-      final l = LeaseLane();
-      final r = l.repo();
-      final receipt = await r.detachStop('route', 't2');
-      expect(receipt['claim_status'], 'ACTIVE');
-      expect(l.detachRequests, hasLength(1));
-      expect(await r.pendingDetach('route', 't2'), isNull);
-      expect(l.calls.where((c) => c == 'start_pickup'), isEmpty);
-    });
+    test(
+      'saves the request first, sends once and validates the receipt',
+      () async {
+        final l = LeaseLane();
+        final r = l.repo();
+        final receipt = await r.detachStop('route', 't2');
+        expect(receipt['claim_status'], 'ACTIVE');
+        expect(l.detachRequests, hasLength(1));
+        expect(await r.pendingDetach('route', 't2'), isNull);
+        expect(l.calls.where((c) => c == 'start_pickup'), isEmpty);
+      },
+    );
 
     test('refuses when the backend does not allow removal', () async {
       final l = LeaseLane()..stop3Infeasible = false;
@@ -288,101 +304,132 @@ void main() {
       expect(l.detachRequests, isEmpty);
     });
 
-    test('lost response: the same saved request is replayed, never a new one', () async {
-      final l = LeaseLane()..loseDetachResponse = true;
-      final r = l.repo();
-      await expectLater(
-        r.detachStop('route', 't2'),
-        throwsA(
-          isA<RoutingRequestFailure>()
-              .having((e) => e.outcomeUnknown, 'unknown', isTrue)
-              .having((e) => e.code, 'code', 'STOP_DETACH_OUTCOME_UNKNOWN'),
-        ),
-      );
-      final saved = await r.pendingDetach('route', 't2');
-      expect(saved, l.detachRequests.single);
-      // The stop now reads as detached (can_detach false), but the saved
-      // request still goes through and the backend replays its receipt.
-      final again = await r.detachStop('route', 't2');
-      expect(again['replayed'], isTrue);
-      expect(l.detachRequests, [saved, saved]);
-      expect(l.detached, [false, false, true]);
-    });
+    test(
+      'lost response: the same saved request is replayed, never a new one',
+      () async {
+        final l = LeaseLane()..loseDetachResponse = true;
+        final r = l.repo();
+        await expectLater(
+          r.detachStop('route', 't2'),
+          throwsA(
+            isA<RoutingRequestFailure>()
+                .having((e) => e.outcomeUnknown, 'unknown', isTrue)
+                .having((e) => e.code, 'code', 'STOP_DETACH_OUTCOME_UNKNOWN'),
+          ),
+        );
+        final saved = await r.pendingDetach('route', 't2');
+        expect(saved, l.detachRequests.single);
+        // The stop now reads as detached (can_detach false), but the saved
+        // request still goes through and the backend replays its receipt.
+        final again = await r.detachStop('route', 't2');
+        expect(again['replayed'], isTrue);
+        expect(l.detachRequests, [saved, saved]);
+        expect(l.detached, [false, false, true]);
+      },
+    );
 
     test('typed rejection keeps the saved ID for a safe retry', () async {
       final l = LeaseLane()..rejectDetach = true;
       final r = l.repo();
-      await expectLater(r.detachStop('route', 't2'), throwsA(isA<PostgrestException>()));
+      await expectLater(
+        r.detachStop('route', 't2'),
+        throwsA(isA<PostgrestException>()),
+      );
       expect(await r.pendingDetach('route', 't2'), l.detachRequests.single);
     });
   });
 
   group('execution with a detached stop', () {
-    test('current stop skips detached stops; continuation dispatches each pickup once',
-        () async {
-      await seedIntent();
-      final l = LeaseLane();
-      final c = RouteExecutionController(l.repo());
-      expect(RouteExecutionController.currentStop(l.detail())!['task_id'], 't0');
-      // Stop 1 completes; stop 2 cannot start while stop 3 is infeasible.
-      await c.completeCurrent('route', 't0');
-      expect(l.states, ['COLLECTED', 'PLANNED', 'PLANNED']);
-      expect(l.startedClaims, isEmpty, reason: 'blocked: never dispatched unsafely');
-      final record = await c.reconcile('route', l.detail());
-      expect(record['message'], contains('Remove from route'));
-      // Protected removal of stop 3, then explicit continue.
-      await c.detachStop('route', 't2');
-      expect(l.startedClaims, isEmpty, reason: 'removal never dispatches');
-      await c.startRoute('route');
-      expect(l.startedClaims, ['c1']);
-      await c.completeCurrent('route', 't1');
-      expect(l.states, ['COLLECTED', 'COLLECTED', 'PLANNED']);
-      expect(l.detached, [false, false, true]);
-      expect(RouteExecutionController.currentStop(l.detail()), isNull);
-      final done = await c.reconcile('route', l.detail());
-      expect(done['status'], 'awaiting_depot');
-      expect(l.startedClaims, ['c1'], reason: 'no pickup dispatched twice');
-    });
+    test(
+      'current stop skips detached stops; continuation dispatches each pickup once',
+      () async {
+        await seedIntent();
+        final l = LeaseLane();
+        final c = RouteExecutionController(l.repo());
+        expect(
+          RouteExecutionController.currentStop(l.detail())!['task_id'],
+          't0',
+        );
+        // Stop 1 completes; stop 2 cannot start while stop 3 is infeasible.
+        await c.completeCurrent('route', 't0');
+        expect(l.states, ['COLLECTED', 'PLANNED', 'PLANNED']);
+        expect(
+          l.startedClaims,
+          isEmpty,
+          reason: 'blocked: never dispatched unsafely',
+        );
+        final record = await c.reconcile('route', l.detail());
+        expect(record['message'], contains('Remove from route'));
+        // Protected removal of stop 3, then explicit continue.
+        await c.detachStop('route', 't2');
+        expect(l.startedClaims, isEmpty, reason: 'removal never dispatches');
+        await c.startRoute('route');
+        expect(l.startedClaims, ['c1']);
+        await c.completeCurrent('route', 't1');
+        expect(l.states, ['COLLECTED', 'COLLECTED', 'PLANNED']);
+        expect(l.detached, [false, false, true]);
+        expect(RouteExecutionController.currentStop(l.detail()), isNull);
+        final done = await c.reconcile('route', l.detail());
+        expect(done['status'], 'awaiting_depot');
+        expect(l.startedClaims, ['c1'], reason: 'no pickup dispatched twice');
+      },
+    );
   });
 
   group('route detail page', () {
-    testWidgets('only the infeasible stop offers Remove from route; confirm removes it once',
-        (tester) async {
-      tester.view.physicalSize = const Size(1200, 3400);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await seedIntent();
-      final l = LeaseLane()..states[0] = 'COLLECTED';
-      await tester.pumpWidget(
-        MaterialApp(
-          home: NgoRouteDetailPage(
-            routeId: 'route',
-            repository: l.repo(),
-            mapBuilder: (_) => const SizedBox(height: 40),
+    testWidgets(
+      'only the infeasible stop offers Remove from route; confirm removes it once',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 3400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await seedIntent();
+        final l = LeaseLane()..states[0] = 'COLLECTED';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: NgoRouteDetailPage(
+              routeId: 'route',
+              repository: l.repo(),
+              mapBuilder: (_) => const SizedBox(height: 40),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('detach-stop-t2')), findsOneWidget);
-      expect(find.byKey(const Key('detach-stop-t1')), findsNothing);
-      expect(find.byKey(const Key('stop-infeasible-t2')), findsOneWidget);
-      expect(find.byKey(const Key('stop-projection-t1')), findsOneWidget);
-      expect(find.byKey(const Key('dispatch-block-reason')), findsOneWidget);
-      final remove = find.byKey(const Key('detach-stop-t2'));
-      await tester.ensureVisible(remove);
-      await tester.tap(remove);
-      await tester.pumpAndSettle();
-      expect(find.text('Remove this pickup from the route?'), findsOneWidget);
-      expect(l.detachRequests, isEmpty, reason: 'nothing sent before confirmation');
-      await tester.tap(find.text('Confirm'));
-      await tester.pumpAndSettle();
-      expect(l.detachRequests, hasLength(1));
-      expect(l.detached, [false, false, true]);
-      expect(find.text('Removed from route — claim kept'), findsOneWidget);
-      expect(find.byKey(const Key('detach-stop-t2')), findsNothing);
-      expect(l.startedClaims, isEmpty, reason: 'removal does not start a pickup');
-      await tester.pumpWidget(const SizedBox());
-    });
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('detach-stop-t2')), findsOneWidget);
+        expect(find.byKey(const Key('detach-stop-t1')), findsNothing);
+        expect(find.byKey(const Key('stop-infeasible-t2')), findsOneWidget);
+        expect(find.byKey(const Key('stop-projection-t1')), findsOneWidget);
+        expect(find.byKey(const Key('dispatch-block-reason')), findsOneWidget);
+        final remove = find.byKey(const Key('detach-stop-t2'));
+        await tester.ensureVisible(remove);
+        await tester.tap(remove);
+        await tester.pumpAndSettle();
+        expect(find.text('Remove this pickup from the route?'), findsOneWidget);
+        expect(
+          l.detachRequests,
+          isEmpty,
+          reason: 'nothing sent before confirmation',
+        );
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+        expect(l.detachRequests, hasLength(1));
+        expect(l.detached, [false, false, true]);
+        expect(find.text('Removed from route'), findsOneWidget);
+        expect(
+          find.text(
+            'This pickup was removed from the route. Its claim is still active and can be planned again.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('detach-stop-t2')), findsNothing);
+        expect(
+          l.startedClaims,
+          isEmpty,
+          reason: 'removal does not start a pickup',
+        );
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
   });
 }
