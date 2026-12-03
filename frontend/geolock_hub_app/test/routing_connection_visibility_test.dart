@@ -66,14 +66,25 @@ void main() {
         ),
       );
       expect(reads, 0);
-      final button = find.text('View saved Proposed result (read only)');
+      final button = find.text('View saved route proposal');
       await tester.ensureVisible(button);
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(reads, 1);
+      expect(
+        find.text(
+          'The saved route proposal could not be loaded. Your request is kept.',
+        ),
+        findsOneWidget,
+      );
+      // Codes and HTTP status stay inside the collapsed Technical details.
+      expect(find.textContaining('code: $code'), findsNothing);
+      final details = find.byKey(const Key('route-support-message-details'));
+      await tester.ensureVisible(details);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
       expect(find.textContaining('code: $code'), findsOneWidget);
       expect(find.textContaining('HTTP: $status'), findsOneWidget);
-      expect(find.textContaining('Existing request retained.'), findsOneWidget);
       expect(find.textContaining('Finish previous attempt'), findsNothing);
       expect(await repo.pendingPlanning(), planning);
       await expectLater(repo.clearFinishedPlanning(), throwsStateError);
@@ -358,7 +369,8 @@ void main() {
     expect(find.byKey(const Key('planner-configuration-error')), findsNothing);
     expect(
       find.text(
-        'Planner connection confirmed. No snapshot or route was created.',
+        'Planner is reachable for this project. This check does not confirm its database logins. '
+        'No snapshot or route was created.',
       ),
       findsOneWidget,
     );
@@ -366,65 +378,65 @@ void main() {
   });
 
   for (final configured in [false, true]) {
-    testWidgets(
-      'planner button visibility follows configuration: $configured',
-      (tester) async {
-        var healthChecks = 0;
-        final writes = <String>[];
-        final repo = NgoRoutingRepository(
-          identity: () => 'synthetic-ngo',
-          rpc: (name, params) async {
-            if (name == 'list_my_vehicles') return {'vehicles': []};
-            if (name == 'get_my_claim_cards_v2') return [];
-            if (name == 'get_my_routing_overview') {
-              return {
-                'contract': 'geolock.ngo-routing.v1',
-                'ngo_id': 'synthetic-ngo',
-                'policy_id': 'synthetic-policy',
-                'authorization_enforced': true,
-                'eligible_tasks': [],
-                'routes': [],
-              };
-            }
-            writes.add(name);
-            throw StateError('Unexpected operation');
-          },
-          planner: configured
-              ? (_) async => throw StateError('No planning')
-              : null,
-          plannerReady: configured
-              ? () async {
-                  healthChecks++;
-                }
-              : null,
-        );
-        await tester.pumpWidget(
-          MaterialApp(home: NgoRoutesPage(repository: repo)),
-        );
+    testWidgets('planner button visibility follows configuration: $configured', (
+      tester,
+    ) async {
+      var healthChecks = 0;
+      final writes = <String>[];
+      final repo = NgoRoutingRepository(
+        identity: () => 'synthetic-ngo',
+        rpc: (name, params) async {
+          if (name == 'list_my_vehicles') return {'vehicles': []};
+          if (name == 'get_my_claim_cards_v2') return [];
+          if (name == 'get_my_routing_overview') {
+            return {
+              'contract': 'geolock.ngo-routing.v1',
+              'ngo_id': 'synthetic-ngo',
+              'policy_id': 'synthetic-policy',
+              'authorization_enforced': true,
+              'eligible_tasks': [],
+              'routes': [],
+            };
+          }
+          writes.add(name);
+          throw StateError('Unexpected operation');
+        },
+        planner: configured
+            ? (_) async => throw StateError('No planning')
+            : null,
+        plannerReady: configured
+            ? () async {
+                healthChecks++;
+              }
+            : null,
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: NgoRoutesPage(repository: repo)),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byTooltip('Route support'));
+      await tester.tap(find.byTooltip('Route support'));
+      await tester.pumpAndSettle();
+      final button = find.text('Check connection');
+      final warning = find.text(repo.plannerConfigurationMessage);
+      expect(button, configured ? findsOneWidget : findsNothing);
+      expect(warning, configured ? findsNothing : findsOneWidget);
+      if (configured) {
+        await tester.ensureVisible(button);
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.byTooltip('Route support'));
-        await tester.tap(find.byTooltip('Route support'));
+        await tester.tap(button);
         await tester.pumpAndSettle();
-        final button = find.text('Check connection');
-        final warning = find.text(repo.plannerConfigurationMessage);
-        expect(button, configured ? findsOneWidget : findsNothing);
-        expect(warning, configured ? findsNothing : findsOneWidget);
-        if (configured) {
-          await tester.ensureVisible(button);
-          await tester.pumpAndSettle();
-          await tester.tap(button);
-          await tester.pumpAndSettle();
-          expect(healthChecks, 2);
-          expect(
-            find.text(
-              'Planner connection confirmed. No snapshot or route was created.',
-            ),
-            findsOneWidget,
-          );
-        }
-        expect(writes, isEmpty);
-        await tester.pumpWidget(const SizedBox());
-      },
-    );
+        expect(healthChecks, 2);
+        expect(
+          find.text(
+            'Planner is reachable for this project. This check does not confirm its database logins. '
+            'No snapshot or route was created.',
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(writes, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    });
   }
 }

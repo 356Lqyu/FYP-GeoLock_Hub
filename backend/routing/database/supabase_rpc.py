@@ -46,6 +46,25 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
+# Phases in which the RPC statement has NOT been sent to PostgreSQL. A failure
+# here (wrong password, unknown login, TLS/DNS/connect failure, session setup)
+# cannot have executed or committed the RPC, so its outcome is known: nothing
+# happened. Any other phase (execute_rpc, fetch_result, transaction_end or an
+# unrecognised phase) keeps the conservative unknown-outcome contract.
+PRE_EXECUTION_PHASES = frozenset({
+    'idle', 'connection_configuration', 'connect', 'connection_open', 'open_cursor',
+    'set_role', 'set_statement_timeout', 'set_lock_timeout', 'verify_login',
+    'encode_rpc_parameters', 'read_clock',
+})
+# Fixed public codes per worker process. The graph-worker login belongs to the
+# planner process, so the NGO sees the planner as unavailable.
+DATABASE_UNAVAILABLE_CODES = {
+    'geolock_planner': 'PLANNER_DATABASE_UNAVAILABLE',
+    'geolock_graph_worker': 'PLANNER_DATABASE_UNAVAILABLE',
+    'geolock_validator': 'VALIDATOR_DATABASE_UNAVAILABLE',
+}
+
+
 def database_error(code, message):
     # Never return a DSN, raw SQL exception, JWT or caller-supplied database text.
     if code in ('40001', '40P01', '55P03', '57014'):
@@ -147,6 +166,14 @@ class RoleRpc:
         except Exception as e:
             self._failure(e)
             code = getattr(e, 'sqlstate', None)
+            if not isinstance(code, str) or len(code) != 5:
+                code = None
+            # now() runs no RPC at all; an RPC call is unsent until execute_rpc.
+            unsent = name is None or self._phase in PRE_EXECUTION_PHASES
+            if unsent and (code is None or code[:2] in ('08', '28')):
+                # Connection/authentication class failure before any RPC was sent.
+                # Fixed code only: never the DSN, login, password or server text.
+                raise WorkerError(DATABASE_UNAVAILABLE_CODES[self.role], 503, True) from None
             if code is not None:
                 message = getattr(getattr(e, 'diag', None), 'message_primary', '') or ''
                 raise database_error(code, message) from None
@@ -192,11 +219,17 @@ class JsonHttp:
                         'SNAPSHOT_STALE':(409,False),
                         'IDEMPOTENCY_CONFLICT_REPLAN':(409,False),
                         'ROUTING_INPUT_OR_OUTPUT_INVALID':(422,False),
+                        'VALIDATOR_DATABASE_UNAVAILABLE':(503,True),
                     }
+                    # Validator-side database configuration failures are not a
+                    # verdict on the route: report the validator as unavailable.
+                    infrastructure = ('WORKER_DATABASE_PERMISSION_DENIED','UNSAFE_WORKER_LOGIN')
                     code=detail['error'].get('code')
                     if code in safe:
                         status,retry=safe[code]
                         raise WorkerError(code,status,retry)
+                    if code in infrastructure:
+                        raise WorkerError('VALIDATOR_DATABASE_UNAVAILABLE',503,False)
                     raise WorkerError('VALIDATOR_REJECTED_CANDIDATE', 422)
                 raise database_error(str(detail.get('code','')), str(detail.get('message','')))
             except WorkerError:

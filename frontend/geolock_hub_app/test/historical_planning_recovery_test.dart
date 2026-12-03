@@ -183,8 +183,8 @@ void main() {
     expect(find.text('Route request pending'), findsOneWidget);
     await tester.tap(find.byTooltip('Route support'));
     await tester.pumpAndSettle();
-    final check = find.text('Check historical outcome (read only)');
-    final retire = find.text('Retire this planning request');
+    final check = find.text('Check request status');
+    final retire = find.text('Close old request');
     Future<void> tap(Finder button) async {
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();
@@ -201,14 +201,14 @@ void main() {
     expect(await repo.pendingPlanning(), saved);
     await tap(retire);
     currentOutcome = 'UNCONFIRMED';
-    await tap(find.text('Confirm retirement'));
+    await tap(find.text('Close request'));
     expect(checks, 2);
     expect(retire, findsNothing);
     expect(await repo.pendingPlanning(), saved);
     currentOutcome = 'EXPIRED_NO_COMMIT';
     await tap(check);
     await tap(retire);
-    await tap(find.text('Confirm retirement'));
+    await tap(find.text('Close request'));
     expect(checks, 4);
     expect(overviewReads, 2);
     expect(find.text('Route request pending'), findsNothing);

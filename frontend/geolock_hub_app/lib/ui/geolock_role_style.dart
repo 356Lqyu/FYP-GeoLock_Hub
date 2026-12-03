@@ -147,7 +147,7 @@ Color geoStatusTone(String label) {
     case 'Not collected — resolved':
     case 'Released':
     case 'Cancelled':
-    case 'Removed from route — claim kept':
+    case 'Removed from route':
     case 'Not started':
     case 'Upcoming pickup':
       return HubColors.muted;
@@ -169,9 +169,18 @@ IconData? _toneIcon(Color tone) {
 /// Tinted status pill in the Hub Admin style. It is still a [Chip], so its
 /// semantics and finders are unchanged.
 class GeoStatusChip extends StatelessWidget {
-  const GeoStatusChip(this.label, {super.key, this.tone});
+  const GeoStatusChip(
+    this.label, {
+    super.key,
+    this.tone,
+    this.wrapLabel = false,
+  });
   final String label;
   final Color? tone;
+
+  /// Lets a long label wrap onto more lines (same colours and shape) instead
+  /// of being cut off when the chip is narrow. Off by default.
+  final bool wrapLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -179,7 +188,14 @@ class GeoStatusChip extends StatelessWidget {
     final icon = _toneIcon(color);
     return Chip(
       avatar: icon == null ? null : Icon(icon, size: 16, color: color),
-      label: Text(label),
+      label: wrapLabel
+          ? Text(
+              label,
+              softWrap: true,
+              maxLines: 3,
+              overflow: TextOverflow.clip,
+            )
+          : Text(label),
       labelStyle: TextStyle(color: color, fontWeight: FontWeight.w700),
       backgroundColor: color.withValues(alpha: .12),
       side: BorderSide.none,
@@ -215,9 +231,10 @@ class GeoNoticeCard extends StatelessWidget {
 }
 
 /// Card title style matching Hub Admin (`titleMedium`, w800, ink).
-TextStyle? geoTitleStyle(BuildContext context) => Theme.of(
-  context,
-).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800, color: HubColors.ink);
+TextStyle? geoTitleStyle(BuildContext context) => Theme.of(context)
+    .textTheme
+    .titleMedium
+    ?.copyWith(fontWeight: FontWeight.w800, color: HubColors.ink);
 
 /// Section heading matching `HubSectionTitle` (w800 ink title, muted subtitle).
 class GeoSectionTitle extends StatelessWidget {

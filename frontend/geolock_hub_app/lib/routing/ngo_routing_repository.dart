@@ -103,6 +103,7 @@ class NgoRoutingRepository {
     Stream<void>? identityChanges,
     this._planner,
     this.plannerReady,
+    this.plannerDatabaseVerified,
     this.savedPlanner,
     this.combinedPlanner,
     this.authorizationReader,
@@ -155,6 +156,9 @@ class NgoRoutingRepository {
           .createSignedUrl(path, 60),
       plannerConfigurationError: configurationError,
       plannerReady: direct?.checkReady,
+      plannerDatabaseVerified: direct == null
+          ? null
+          : () => direct.databaseVerifiedAtStart,
       combinedPlanner: devCall(direct?.planAndAuthorize),
       authorizationReader: devCall(direct?.authorizationResult),
       authorizationCapabilities: devCall(direct?.authorizationCapabilities),
@@ -224,6 +228,10 @@ class NgoRoutingRepository {
   );
   String? _combinedSignature;
   final Future<void> Function()? plannerReady;
+
+  /// What the last health check reported about the worker's startup database
+  /// verification (null: not reported). Never opens a database session.
+  final bool? Function()? plannerDatabaseVerified;
   final Stream<void> identityChanges;
   String? get identity => _identity();
   Future<Object?> coordinationRpc(String name, Map<String, dynamic> params) {
@@ -772,6 +780,7 @@ class NgoRoutingRepository {
     }
     if (!{
       'pending',
+      'not_processed',
       'rejected',
       'candidate_ready',
       'infeasible',
@@ -815,8 +824,36 @@ class NgoRoutingRepository {
         _ => true,
       };
 
+  /// A worker reported that its database was unavailable for this saved
+  /// request: nothing uncertain was sent, so the same request and snapshot
+  /// IDs may be sent again with [retrySavedPlanning]. Still blocks a new
+  /// snapshot until it is resolved.
+  static bool canRetrySavedPlanning(Map<String, dynamic> planning) =>
+      planning['status'] == 'not_processed' &&
+      planning['candidate_id'] == null &&
+      planning['started_route_id'] == null &&
+      planning['request_id'] is String &&
+      _planningUuid.hasMatch(planning['request_id'] as String) &&
+      planning['snapshot_id'] is String &&
+      _planningUuid.hasMatch(planning['snapshot_id'] as String) &&
+      planning['policy_id'] is String &&
+      planning['vehicle_ids'] is List &&
+      (planning['vehicle_ids'] as List).isNotEmpty &&
+      (planning['vehicle_ids'] as List).every((id) => id is String);
+
+  /// Server-proven terminal outcomes of `get_my_historical_planning_recovery`.
+  /// EXPIRED_NO_COMMIT: no candidate, route or receipt after the horizon.
+  /// EXPIRED_UNATTESTED: candidates exist but none was ever validated, and the
+  /// horizon has passed, so PostgreSQL can no longer authorise any of them.
+  /// Retirement is allowed only for these, and only from fresh server evidence;
+  /// the device clock is never used.
+  static const terminalHistoricalOutcomes = {
+    'EXPIRED_NO_COMMIT',
+    'EXPIRED_UNATTESTED',
+  };
+
   static bool canCheckHistoricalPlanning(Map<String, dynamic> planning) =>
-      {'pending', 'rejected'}.contains(planning['status']) &&
+      {'pending', 'not_processed', 'rejected'}.contains(planning['status']) &&
       planning['request_id'] is String &&
       _planningUuid.hasMatch(planning['request_id'] as String) &&
       planning['snapshot_id'] is String &&
@@ -847,22 +884,33 @@ class NgoRoutingRepository {
         result['snapshot_id'] != saved['snapshot_id'] ||
         !{
           'EXPIRED_NO_COMMIT',
+          'EXPIRED_UNATTESTED',
           'UNCONFIRMED',
           'CANDIDATE_EXISTS',
           'COMMITTED_ROUTE',
         }.contains(result['outcome'])) {
       throw const FormatException('Historical planning outcome did not match.');
     }
-    if (result['outcome'] == 'EXPIRED_NO_COMMIT') {
+    if (terminalHistoricalOutcomes.contains(result['outcome'])) {
+      // Both times come from the server in the same response.
+      final unattested = result['outcome'] == 'EXPIRED_UNATTESTED';
       final checked = DateTime.tryParse('${result['checked_at']}');
       final deadline = DateTime.tryParse('${result['horizon_end']}');
+      final candidates = result['candidate_ids'];
       if (checked == null ||
           deadline == null ||
           !checked.isUtc ||
           !deadline.isUtc ||
           checked.isBefore(deadline) ||
+          (unattested && !checked.isAfter(deadline)) ||
+          candidates is! List ||
+          (unattested
+              ? candidates.isEmpty ||
+                    !candidates.every(
+                      (id) => id is String && _planningUuid.hasMatch(id),
+                    )
+              : candidates.isNotEmpty) ||
           ![
-            result['candidate_ids'],
             result['attested_candidate_ids'],
             result['route_ids'],
             result['receipt_request_ids'],
@@ -895,7 +943,7 @@ class NgoRoutingRepository {
         owner: owner,
         expected: originalRequest,
       );
-      if (evidence['outcome'] != 'EXPIRED_NO_COMMIT') {
+      if (!terminalHistoricalOutcomes.contains(evidence['outcome'])) {
         throw StateError('The planning outcome could not be confirmed.');
       }
       final prefs = await SharedPreferences.getInstance();
@@ -940,11 +988,14 @@ class NgoRoutingRepository {
     }
   }
 
-  Future<void> checkPlannerConnection() async {
+  /// Health only (no snapshot, no planning RPC). Returns whether the worker
+  /// reported verifying its database logins at startup (null: not reported).
+  Future<bool?> checkPlannerConnection() async {
     if (plannerReady == null) {
       throw StateError('No direct planner health check is configured.');
     }
     await plannerReady!();
+    return plannerDatabaseVerified?.call();
   }
 
   Future<Object?> _call(
@@ -1274,6 +1325,16 @@ class NgoRoutingRepository {
             'status': 'pending',
           }
         : pending;
+    if (pending['status'] == 'not_processed') {
+      // Resending: from here the outcome is uncertain again until the worker
+      // answers, so a crash or lost response keeps pending protection.
+      pending = <String, dynamic>{...pending, 'status': 'pending'}
+        ..remove('failure_code')
+        ..remove('phase')
+        ..remove('failure_http_status')
+        ..remove('failure_transport_reason')
+        ..remove('failure_diagnostic');
+    }
     // Save BEFORE the mutating snapshot RPC: even a lost RPC response must reuse
     // its original request ID. Refresh/rebuild cannot silently mint duplicates.
     await _savePlanning(owner, pending);
@@ -1327,7 +1388,12 @@ class NgoRoutingRepository {
       if (identity == owner) {
         await _savePlanning(owner, {
           ...pending,
-          'status': failure.outcomeUnknown ? 'pending' : 'rejected',
+          'status': failure.outcomeUnknown
+              ? 'pending'
+              : databaseUnavailableCodes.contains(failure.code) &&
+                    pending['snapshot_id'] is String
+              ? 'not_processed'
+              : 'rejected',
           'failure_code': failure.code,
           'phase': failure.phase,
           'failure_http_status': failure.httpStatus,
@@ -1477,6 +1543,39 @@ class NgoRoutingRepository {
       policyId,
       requireNewRequest: true,
     );
+    return _finishGenerated(owner, result);
+  }
+
+  /// Try again after a worker reported its database unavailable. Resends the
+  /// ORIGINAL saved request and snapshot IDs; never begins a new snapshot.
+  /// A stale snapshot comes back as SNAPSHOT_STALE and the saved record is
+  /// kept (as rejected) for Route Support instead of being cleared.
+  Future<Map<String, dynamic>> retrySavedPlanning() async {
+    final owner = identity;
+    if (owner == null) throw StateError('Sign in as an NGO.');
+    if ((await routeOperation()).isNotEmpty) {
+      throw StateError(
+        'Review the saved routing request in Route Support before trying again.',
+      );
+    }
+    final saved = await pendingPlanning();
+    if (!canRetrySavedPlanning(saved)) {
+      throw StateError(
+        'Only a saved request that was confirmed as not processed can be tried again.',
+      );
+    }
+    final result = await plan(
+      (saved['vehicle_ids'] as List).cast<String>(),
+      saved['request_id'] as String,
+      saved['policy_id'] as String,
+    );
+    return _finishGenerated(owner, result);
+  }
+
+  Future<Map<String, dynamic>> _finishGenerated(
+    String owner,
+    Map<String, dynamic> result,
+  ) async {
     if (identity != owner) throw StateError('Account changed.');
     if (result['outcome'] == 'INFEASIBLE') return result;
     final candidate = result['candidate_id'];

@@ -70,6 +70,7 @@ class RoutingDiagnosticsPage extends StatefulWidget {
 class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
   late final String? _owner = widget.repository.identity;
   String? _message;
+  String? _messageDetails;
   bool _messageFailed = false;
   late String? _connectionResult = widget.initialHealth;
   late bool _connectionFailed = widget.initialHealthFailed;
@@ -110,11 +111,13 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
     String failureMessage =
         'Read-only check failed. Existing request retained.',
     String Function(Object)? describeFailure,
+    String? Function(Object)? describeDetails,
   }) async {
     if (_busy || widget.repository.identity != _owner) return;
     setState(() {
       _busy = true;
       _message = null;
+      _messageDetails = null;
       _messageFailed = false;
     });
     try {
@@ -123,6 +126,7 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
       if (mounted && widget.repository.identity == _owner) {
         setState(() {
           _message = describeFailure?.call(error) ?? failureMessage;
+          _messageDetails = describeDetails?.call(error);
           _messageFailed = true;
         });
       }
@@ -141,14 +145,13 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
         setState(() => _saved = result);
       }
     },
-    describeFailure: (error) {
-      final detail = switch (error) {
-        RoutingRequestFailure() => error.toString(),
-        StateError() => error.message,
-        FormatException() => error.message,
-        _ => 'The saved Proposed result could not be read.',
-      };
-      return '$detail\nExisting request retained.';
+    failureMessage:
+        'The saved route proposal could not be loaded. Your request is kept.',
+    describeDetails: (error) => switch (error) {
+      RoutingRequestFailure() => error.toString(),
+      StateError() => error.message,
+      FormatException() => error.message,
+      _ => null,
     },
   );
 
@@ -161,21 +164,18 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
       );
       if (!mounted || widget.repository.identity != _owner) return;
       setState(() {
-        _canRetirePlanning = result['outcome'] == 'EXPIRED_NO_COMMIT';
-        _message = switch (result['outcome']) {
-          'EXPIRED_NO_COMMIT' =>
-            'The server confirmed that this expired request created no candidate or route. You can retire it and keep its history.',
-          'COMMITTED_ROUTE' =>
-            'A route already exists for this request. Review it in Pickup Routes.',
-          'CANDIDATE_EXISTS' =>
-            'A saved candidate exists. The planning request is retained.',
-          _ =>
-            'The outcome remains unconfirmed. The planning request is retained.',
-        };
+        _canRetirePlanning = NgoRoutingRepository.terminalHistoricalOutcomes
+            .contains(result['outcome']);
+        _message = historicalOutcomeMessage(result['outcome']);
       });
     },
     failureMessage:
-        'Historical outcome could not be verified. The planning request is retained.',
+        'We could not check this request right now. It is kept; please try again.',
+    describeDetails: (error) => error is RoutingRequestFailure
+        ? error.toString()
+        : error is FormatException
+        ? error.message
+        : null,
   );
 
   Future<void> _confirmRetirement() async {
@@ -186,11 +186,10 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
       confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Retire this planning request?'),
-          content: Text(
-            'Request: ${widget.planning['request_id']}\n'
-            'Snapshot: ${widget.planning['snapshot_id']}\n\n'
-            'The app will check the outcome again and keep the original request in local history.',
+          title: const Text('Close this old request?'),
+          content: const Text(
+            'The app checks its status with the server once more. If it is confirmed finished, '
+            'the request is closed and kept in your history, and you can create a new route.',
           ),
           actions: [
             TextButton(
@@ -199,7 +198,7 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Confirm retirement'),
+              child: const Text('Close request'),
             ),
           ],
         ),
@@ -225,7 +224,7 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
         }
       },
       failureMessage:
-          'Retirement could not be confirmed. Check the historical outcome again.',
+          'The request could not be closed and is kept. Check its status again.',
     );
   }
 
@@ -241,9 +240,9 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
     String? details;
     var failed = false;
     try {
-      await widget.repository.checkPlannerConnection();
-      result =
-          'Planner connection confirmed. No snapshot or route was created.';
+      result = plannerConnectionMessage(
+        await widget.repository.checkPlannerConnection(),
+      );
     } catch (error) {
       failed = true;
       result = routingError(error);
@@ -368,39 +367,50 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
                         ),
                       ],
                       if (widget.planning.isNotEmpty) ...[
-                        SelectableText(
-                          'Historical planning request: ${widget.planning['request_id']}\nSnapshot: ${widget.planning['snapshot_id']}',
+                        const Text(
+                          savedPlanningSummary,
+                          key: Key('saved-planning-summary'),
                         ),
-                        if (widget.planning['failure_code']
-                            case final String code)
-                          SelectableText(
-                            [
-                              'Original failure: $code',
-                              if (widget.planning['phase']
-                                  case final String phase)
-                                'Stage: $phase',
-                              if (widget.planning['failure_http_status']
-                                  case final int status)
-                                'HTTP: $status',
-                              if (widget.planning['failure_transport_reason']
-                                  case final String transport)
-                                'Transport: $transport',
-                              if (widget.planning['failure_diagnostic']
-                                  case final Map diagnostic) ...[
-                                if (diagnostic['category']
-                                    case final String category)
-                                  'Category: $category',
-                                if (diagnostic['validation_stage']
-                                    case final String stage)
-                                  'Validation stage: $stage',
-                                if (diagnostic['validation_code']
-                                    case final String validationCode)
-                                  'Constraint: $validationCode',
-                                if (diagnostic['field'] case final String field)
-                                  'Field: $field',
-                              ],
-                            ].join('\n'),
-                          ),
+                        ExpansionTile(
+                          key: const Key('planning-technical-details'),
+                          tilePadding: EdgeInsets.zero,
+                          title: const Text('Technical details'),
+                          children: [
+                            SelectableText(
+                              [
+                                'Request: ${widget.planning['request_id'] ?? 'not recorded'}',
+                                'Snapshot: ${widget.planning['snapshot_id'] ?? 'not confirmed'}',
+                                if (widget.planning['failure_code']
+                                    case final String code)
+                                  'Original failure: $code',
+                                if (widget.planning['phase']
+                                    case final String phase)
+                                  'Stage: $phase',
+                                if (widget.planning['failure_http_status']
+                                    case final int status)
+                                  'HTTP: $status',
+                                if (widget.planning['failure_transport_reason']
+                                    case final String transport)
+                                  'Transport: $transport',
+                                if (widget.planning['failure_diagnostic']
+                                    case final Map diagnostic) ...[
+                                  if (diagnostic['category']
+                                      case final String category)
+                                    'Category: $category',
+                                  if (diagnostic['validation_stage']
+                                      case final String stage)
+                                    'Validation stage: $stage',
+                                  if (diagnostic['validation_code']
+                                      case final String validationCode)
+                                    'Constraint: $validationCode',
+                                  if (diagnostic['field']
+                                      case final String field)
+                                    'Field: $field',
+                                ],
+                              ].join('\n'),
+                            ),
+                          ],
+                        ),
                       ],
                     ],
                   ),
@@ -410,7 +420,19 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
             if (_message != null)
               GeoNoticeCard(
                 tone: _messageFailed ? GeoTone.warning : GeoTone.info,
-                child: Text(_message!),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_message!, key: const Key('route-support-message')),
+                    if (_messageDetails case final details?)
+                      ExpansionTile(
+                        key: const Key('route-support-message-details'),
+                        tilePadding: EdgeInsets.zero,
+                        title: const Text('Technical details'),
+                        children: [SelectableText(details)],
+                      ),
+                  ],
+                ),
               ),
             if (widget.operation['status'] == 'authorized')
               OutlinedButton(
@@ -489,7 +511,7 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
                 widget.planning.isNotEmpty)
               OutlinedButton(
                 onPressed: _busy ? null : _readSavedPlanning,
-                child: const Text('View saved Proposed result (read only)'),
+                child: const Text('View saved route proposal'),
               ),
             if (_owner != null &&
                 widget.operation.isEmpty &&
@@ -498,12 +520,12 @@ class _RoutingDiagnosticsPageState extends State<RoutingDiagnosticsPage> {
                 ))
               OutlinedButton(
                 onPressed: _busy ? null : _checkHistoricalPlanning,
-                child: const Text('Check historical outcome (read only)'),
+                child: const Text('Check request status'),
               ),
             if (_canRetirePlanning)
               OutlinedButton(
                 onPressed: _busy ? null : _confirmRetirement,
-                child: const Text('Retire this planning request'),
+                child: const Text('Close old request'),
               ),
             if (_saved != null) ...[
               const Text(

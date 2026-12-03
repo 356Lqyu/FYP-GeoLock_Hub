@@ -20,6 +20,7 @@ import 'route_execution_controller.dart';
 import 'reconciliation_status.dart';
 import 'routing_policy_display.dart';
 import 'route_geometry.dart';
+import 'stop_timing_labels.dart';
 import '../ui/geolock_role_style.dart';
 import '../ui/donation_card_content.dart';
 import '../ui/pickup_type_badge.dart';
@@ -158,14 +159,13 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     final owner = repository.identity;
     setState(() => _checkingPlanner = true);
     try {
-      await repository.checkPlannerConnection();
+      final verified = await repository.checkPlannerConnection();
       if (mounted &&
           version == _plannerCheckVersion &&
           repository.identity == owner) {
         setState(() {
           _plannerConnectionFailed = false;
-          _plannerConnection =
-              'Planner connection confirmed. No snapshot or route was created.';
+          _plannerConnection = plannerConnectionMessage(verified);
         });
       }
     } catch (e) {
@@ -483,6 +483,51 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     }
   }
 
+  /// Try again: resends the ORIGINAL saved request and snapshot IDs after a
+  /// worker confirmed it did not process them. Never creates a snapshot.
+  Future<void> _retrySavedPlanning() async {
+    if (_generating || _starting || !_canRetrySaved) return;
+    setState(() {
+      _generating = true;
+      _clearGenerated();
+    });
+    try {
+      await perform(() async {
+        final result = await repository.retrySavedPlanning();
+        if (!mounted) return;
+        if (result['outcome'] == 'INFEASIBLE') {
+          setState(() => error = routingFailureMessage('INFEASIBLE'));
+          return;
+        }
+        final status = routingObject(result['candidate_status']);
+        setState(() {
+          _generated = result;
+          _candidateStatus = status;
+          _armValidity(status);
+        });
+      });
+    } finally {
+      // Always re-read: the saved record is now pending, rejected, ready or
+      // still not processed, and the banner must follow it.
+      try {
+        final pending = await repository.pendingPlanning();
+        if (mounted) setState(() => _pendingPlanning = pending);
+      } catch (_) {
+        /* The next refresh re-reads the saved request. */
+      }
+      if (mounted) setState(() => _generating = false);
+    }
+  }
+
+  bool get _notProcessedPlanning =>
+      _pendingPlanning['status'] == 'not_processed';
+
+  bool get _canRetrySaved =>
+      _routeOperation.isEmpty &&
+      NgoRoutingRepository.canRetrySavedPlanning(_pendingPlanning) &&
+      repository.planningConfigured &&
+      actionsEnabled;
+
   /// Start Route: one protected RPC authorises the generated route with the
   /// backend's current time and starts its first stop atomically. The first
   /// stop is never started again by the app.
@@ -795,48 +840,66 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
     final pendingMessage = _routeOperation['status'] == 'authorization_unknown'
         ? 'Route authorization is unconfirmed. Check the saved request before planning again.'
         : 'Check the saved request before planning again.';
-    final (title, message, icon, tone) = switch ((
-      _plannerUnavailable,
-      _pendingRouteRequest,
-    )) {
-      (true, true) => (
-        'Planner unavailable · route request pending',
-        pendingMessage,
-        Icons.cloud_off_outlined,
-        GeoTone.warning,
-      ),
-      (false, true) => (
-        'Route request pending',
-        pendingMessage,
-        Icons.info_outline,
-        GeoTone.info,
-      ),
-      _ when _routeReadsFailed => (
-        'Unable to load pickup routes.',
-        'Check your connection and refresh routes.',
-        Icons.cloud_off_outlined,
-        GeoTone.warning,
-      ),
-      (true, false) => (
-        'Route planner unavailable',
-        'The planner is temporarily unavailable. Please try again later.',
-        Icons.cloud_off_outlined,
-        GeoTone.warning,
-      ),
-      _ when !fresh => (
-        'Route status needs refresh',
-        'Check the latest route status before taking action.',
-        Icons.refresh,
-        GeoTone.info,
-      ),
-      _ when _hasPlanningActionError => (
-        'Route request needs attention',
-        '',
-        Icons.info_outline,
-        GeoTone.warning,
-      ),
-      _ => (null, '', Icons.info_outline, GeoTone.info),
-    };
+    final notProcessed = _notProcessedPlanning && _routeOperation.isEmpty
+        ? notProcessedPlanningNotice(_pendingPlanning['failure_code'])
+        : null;
+    final stale =
+        notProcessed == null &&
+            _routeOperation.isEmpty &&
+            _pendingPlanning['status'] == 'rejected' &&
+            _pendingPlanning['failure_code'] == 'SNAPSHOT_STALE' &&
+            NgoRoutingRepository.needsPlanningReconciliation(_pendingPlanning)
+        ? stalePlanningNotice()
+        : null;
+    final savedNotice = notProcessed ?? stale;
+    final (title, message, icon, tone) = savedNotice != null
+        ? (
+            savedNotice.$1,
+            savedNotice.$2,
+            notProcessed != null
+                ? Icons.cloud_off_outlined
+                : Icons.schedule_outlined,
+            GeoTone.warning,
+          )
+        : switch ((_plannerUnavailable, _pendingRouteRequest)) {
+            (true, true) => (
+              'Planner unavailable · route request pending',
+              pendingMessage,
+              Icons.cloud_off_outlined,
+              GeoTone.warning,
+            ),
+            (false, true) => (
+              'Route request pending',
+              pendingMessage,
+              Icons.info_outline,
+              GeoTone.info,
+            ),
+            _ when _routeReadsFailed => (
+              'Unable to load pickup routes.',
+              'Check your connection and refresh routes.',
+              Icons.cloud_off_outlined,
+              GeoTone.warning,
+            ),
+            (true, false) => (
+              'Route planner unavailable',
+              'The planner is temporarily unavailable. Please try again later.',
+              Icons.cloud_off_outlined,
+              GeoTone.warning,
+            ),
+            _ when !fresh => (
+              'Route status needs refresh',
+              'Check the latest route status before taking action.',
+              Icons.refresh,
+              GeoTone.info,
+            ),
+            _ when _hasPlanningActionError => (
+              'Route request needs attention',
+              '',
+              Icons.info_outline,
+              GeoTone.warning,
+            ),
+            _ => (null, '', Icons.info_outline, GeoTone.info),
+          };
     if (title == null) return const SizedBox.shrink();
     final failure = _hasPlanningActionError ? error : null;
     final showRefresh =
@@ -882,6 +945,14 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
                   child: Wrap(
                     alignment: WrapAlignment.end,
                     children: [
+                      if (notProcessed != null)
+                        TextButton(
+                          key: const Key('route-retry-saved'),
+                          onPressed: _canUseStatusActions && _canRetrySaved
+                              ? _retrySavedPlanning
+                              : null,
+                          child: const Text('Try again'),
+                        ),
                       if (showRefresh)
                         TextButton(
                           key: const Key('routes-refresh-notice'),
@@ -1139,6 +1210,14 @@ class _NgoRoutesPageState extends NgoSessionPage<NgoRoutesPage> {
             'attempt before starting another.';
       }
       return 'Review the saved routing request before starting another.';
+    }
+    if (_notProcessedPlanning) {
+      return 'The previous request was not completed. Use Try again to resend it.';
+    }
+    if (_pendingPlanning['status'] == 'rejected' &&
+        _pendingPlanning['failure_code'] == 'SNAPSHOT_STALE' &&
+        NgoRoutingRepository.needsPlanningReconciliation(_pendingPlanning)) {
+      return 'The previous request expired. In Route Support, check its outcome and retire it before generating a new route.';
     }
     if (NgoRoutingRepository.needsPlanningReconciliation(_pendingPlanning)) {
       return 'A previous planning request is pending. Open Route Support to review it.';
@@ -1819,6 +1898,8 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
         stop['detached'] != true &&
         stop['projected_completion'] != null &&
         stop['task_status'] != 'COLLECTED';
+    // Labels only: the stored planned and projected timestamps are unchanged.
+    final timing = stopTimingLabel(stop, routingRows(_route?['stops'] ?? []));
     final current = _currentStop;
     final isCurrent =
         !_isTerminal &&
@@ -1863,9 +1944,11 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
             ...pickupReferenceFacts(pickup),
             'Pickup type': pickupType(stop['source_type']),
             'Weight': '${routeLoadText(stop['load_kg'])} kg',
-            'Planned arrival': routeMytTime(stop['planned_arrival']),
+            timing.label: routeMytTime(stop['planned_arrival']),
             if (showProjection)
-              'Projected finish': routeMytTime(stop['projected_completion']),
+              expectedPickupDoneLabel: routeMytTime(
+                stop['projected_completion'],
+              ),
             if (showProjection)
               'Claim deadline': routeMytTime(stop['lease_deadline']),
           },
@@ -1873,6 +1956,14 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
               ? Key('stop-projection-${stop['task_id']}')
               : null,
         ),
+        if (timing.sameLocationNote case final note?) ...[
+          const SizedBox(height: 4),
+          Text(
+            note,
+            key: Key('stop-same-location-${stop['task_id']}'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
         if (isCurrent) ...[
           const SizedBox(height: 8),
           Text(address.isEmpty ? 'Address unavailable' : address),
@@ -2111,6 +2202,12 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                       'latitude': stop['pickup_latitude'],
                       'longitude': stop['pickup_longitude'],
                       'display_name': pickupTitle(_stopIdentity(stop)),
+                      // HB-/DN- reference for the shared-location stop list,
+                      // from the NGO's own claim (same as the stop cards).
+                      'pickup_reference': pickupReference(_stopIdentity(stop)),
+                      'pickup_reference_label': pickupReferenceLabel(
+                        _stopIdentity(stop)['source_type'],
+                      ),
                       'display_address': routeDisplayAddress(
                         stop['pickup_address'],
                       ),
@@ -2362,11 +2459,13 @@ class _RouteDetailHeading extends StatelessWidget {
     builder: (context, constraints) => Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // The title wraps onto more lines so the badge keeps its full width.
         Expanded(child: Text(title, style: geoTitleStyle(context))),
         const SizedBox(width: 8),
         ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: constraints.maxWidth * .58),
-          child: GeoStatusChip(status, tone: tone),
+          key: const Key('route-stop-status-badge'),
+          constraints: BoxConstraints(maxWidth: constraints.maxWidth * .7),
+          child: GeoStatusChip(status, tone: tone, wrapLabel: true),
         ),
       ],
     ),

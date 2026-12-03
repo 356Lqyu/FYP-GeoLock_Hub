@@ -10,6 +10,7 @@ import 'ngo_routing_repository.dart';
 import 'pickup_identity.dart';
 import 'route_geometry.dart';
 import 'route_display_formatters.dart';
+import 'stop_timing_labels.dart';
 
 typedef RoutingMapBuilder = Widget Function(Set<Marker> markers);
 
@@ -26,10 +27,57 @@ LatLng? routingPoint(Map<String, dynamic> value) {
   return LatLng(lat.toDouble(), lon.toDouble());
 }
 
+/// Shown pickup stops that sit at exactly the same coordinates, drawn as one
+/// pin. Grouping is by exact coordinate equality only (no tolerance): distinct
+/// nearby donors always keep their own pins. A stop without shown coordinates
+/// (location withheld) is never part of any group, label, count or list.
+class PickupPinGroup {
+  PickupPinGroup(this.position);
+  final LatLng position;
+
+  /// Stop numbers in route order (1-based, the same numbers as the stop list).
+  final List<int> numbers = [];
+
+  /// The stops' existing display data, in route order.
+  final List<Map<String, dynamic>> stops = [];
+
+  bool get shared => numbers.length > 1;
+
+  String get markerId => 'pickup-${numbers.join('-')}';
+
+  /// "2", "2, 3", "2, 3, 4", then "2, 3 +3" for larger groups.
+  String get label => numbers.length <= 3
+      ? numbers.join(', ')
+      : '${numbers[0]}, ${numbers[1]} +${numbers.length - 2}';
+}
+
+/// Shown stops grouped by identical coordinates, in route order. The route's
+/// stops, order and coordinates are only read, never changed.
+List<PickupPinGroup> pickupPinGroups(Map<String, dynamic> route) {
+  final groups = <PickupPinGroup>[];
+  for (final (i, stop) in routingRows(route['stops'] ?? []).indexed) {
+    final point = routingPoint(stop);
+    if (point == null) continue;
+    final group = groups.firstWhere(
+      (g) => g.position == point,
+      orElse: () {
+        final created = PickupPinGroup(point);
+        groups.add(created);
+        return created;
+      },
+    );
+    group.numbers.add(i + 1);
+    group.stops.add(stop);
+  }
+  return groups;
+}
+
 Set<Marker> proposedMarkers(
   Map<String, dynamic> route,
-  Map<int, BitmapDescriptor> icons,
-) {
+  Map<int, BitmapDescriptor> icons, {
+  Map<String, BitmapDescriptor> groupIcons = const {},
+  void Function(PickupPinGroup group)? onSharedPinTap,
+}) {
   final result = <Marker>{};
   final depot = routingPoint(routingObject(route['depot'] ?? {}));
   if (depot != null) {
@@ -47,22 +95,245 @@ Set<Marker> proposedMarkers(
       ),
     );
   }
-  for (final (i, stop) in routingRows(route['stops'] ?? []).indexed) {
-    final point = routingPoint(stop);
-    if (point == null) continue;
+  for (final group in pickupPinGroups(route)) {
+    if (!group.shared) {
+      final number = group.numbers.single;
+      final stop = group.stops.single;
+      result.add(
+        Marker(
+          markerId: MarkerId(group.markerId),
+          position: group.position,
+          icon: icons[number] ?? BitmapDescriptor.defaultMarker,
+          infoWindow: InfoWindow(
+            title: '$number. ${stop['display_name'] ?? stop['task_id']}',
+            snippet: routeDisplayAddress(stop['display_address']),
+          ),
+        ),
+      );
+      continue;
+    }
+    // One pin for several stops at the same coordinates (never moved).
+    final icon = groupIcons[group.label];
     result.add(
       Marker(
-        markerId: MarkerId('pickup-${i + 1}'),
-        position: point,
-        icon: icons[i + 1] ?? BitmapDescriptor.defaultMarker,
+        markerId: MarkerId(group.markerId),
+        position: group.position,
+        icon: icon ?? BitmapDescriptor.defaultMarker,
+        anchor: icon == null ? const Offset(0.5, 1) : const Offset(0.5, 0.5),
         infoWindow: InfoWindow(
-          title: '${i + 1}. ${stop['display_name'] ?? stop['task_id']}',
-          snippet: routeDisplayAddress(stop['display_address']),
+          title:
+              '${stopNumbersLabel(group.numbers).replaceFirst('s', 'S')} · same location',
+          snippet: 'Tap the pin to see each stop.',
         ),
+        onTap: onSharedPinTap == null ? null : () => onSharedPinTap(group),
       ),
     );
   }
   return result;
+}
+
+/// Read-only list of the stops at one shared location, one row per stop.
+/// It offers no collection or completion action: each pickup is still done
+/// separately from its own stop in the stop list.
+class SharedPickupStopsSheet extends StatelessWidget {
+  const SharedPickupStopsSheet({super.key, required this.group});
+  final PickupPinGroup group;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        key: const Key('shared-pickup-sheet'),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${group.numbers.length} stops at this location',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Each pickup is collected and completed separately from its own stop.',
+              style: theme.textTheme.bodySmall,
+            ),
+            // Only for an unbroken run of stops; separate visits to the same
+            // place are not described as one continuous visit.
+            if (consecutiveStopNumbers(group.numbers))
+              Text(
+                sameLocationSequenceText,
+                key: const Key('shared-pickup-sequence'),
+                style: theme.textTheme.bodySmall,
+              ),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final (i, stop) in group.stops.indexed)
+                    _SharedStopRow(number: group.numbers[i], stop: stop),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SharedStopRow extends StatelessWidget {
+  const _SharedStopRow({required this.number, required this.stop});
+  final int number;
+  final Map<String, dynamic> stop;
+
+  @override
+  Widget build(BuildContext context) {
+    final address = routeDisplayAddress(stop['display_address']);
+    final reference =
+        stop['pickup_reference'] as String? ?? pickupReference(stop);
+    final referenceLabel =
+        stop['pickup_reference_label'] as String? ??
+        pickupReferenceLabel(stop['source_type']);
+    return ListTile(
+      key: Key('shared-pickup-stop-$number'),
+      contentPadding: EdgeInsets.zero,
+      leading: CircleAvatar(
+        radius: 14,
+        backgroundColor: pickupMarkerColor,
+        child: Text(
+          '$number',
+          style: const TextStyle(color: Colors.white, fontSize: 13),
+        ),
+      ),
+      title: Text('Stop $number · ${stop['display_name'] ?? 'Pickup'}'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (address.isNotEmpty) Text(address),
+          if (reference != null) Text('$referenceLabel $reference'),
+        ],
+      ),
+    );
+  }
+}
+
+/// Colours of the map legend (the pickup colour matches the numbered pins).
+const pickupMarkerColor = Colors.deepOrange;
+const roadAccessMarkerColor = Color(0xFF00897B);
+
+/// Icon slot used for the road-access marker in the icon cache.
+const _roadAccessIcon = -1;
+
+/// Road-access markers: where each shown pickup's verified driving route meets
+/// the road. Derived only from drawable legs of [geometry] (already limited to
+/// the shown pickups), so a hidden or unavailable leg never produces one.
+/// No line is ever drawn between a road-access marker and its pickup pin.
+Set<Marker> roadAccessMarkers(
+  Map<String, dynamic> route,
+  RouteGeometry? geometry,
+  Map<int, BitmapDescriptor> icons,
+) {
+  final spots = roadAccessSpots(
+    stops: [
+      for (final (i, stop) in routingRows(route['stops'] ?? []).indexed)
+        (i + 1, stop['task_id'], routingPoint(stop)),
+    ],
+    access: roadAccessPoints(geometry),
+    depot: routingPoint(routingObject(route['depot'] ?? {})),
+  );
+  return {
+    for (final spot in spots)
+      Marker(
+        markerId: MarkerId('road-access-${spot.stops.first}'),
+        position: spot.position,
+        icon:
+            icons[_roadAccessIcon] ??
+            BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueCyan),
+        anchor: icons[_roadAccessIcon] == null
+            ? const Offset(0.5, 1)
+            : const Offset(0.5, 0.5),
+        infoWindow: InfoWindow(
+          title: spot.title,
+          snippet:
+              'The driving route reaches the road here. The numbered pin shows the pickup location.',
+        ),
+      ),
+  };
+}
+
+/// Small key under the route map. Road access and Driving route appear only
+/// when the map actually shows them.
+class RouteMapLegend extends StatelessWidget {
+  const RouteMapLegend({
+    super.key,
+    required this.showRoadAccess,
+    required this.showRoute,
+    this.showSharedLocation = false,
+  });
+  final bool showRoadAccess, showRoute, showSharedLocation;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodySmall;
+    Widget item(Key key, Widget swatch, String label) => Row(
+      key: key,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        swatch,
+        const SizedBox(width: 6),
+        Text(label, style: style),
+      ],
+    );
+    Widget dot(Color color, {bool ring = false}) => Container(
+      width: 12,
+      height: 12,
+      decoration: BoxDecoration(
+        color: ring ? Colors.white : color,
+        shape: BoxShape.circle,
+        border: ring ? Border.all(color: color, width: 3) : null,
+      ),
+    );
+    return Padding(
+      key: const Key('route-map-legend'),
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        spacing: 14,
+        runSpacing: 4,
+        children: [
+          item(
+            const Key('legend-pickup'),
+            dot(pickupMarkerColor),
+            'Pickup location',
+          ),
+          if (showRoadAccess)
+            item(
+              const Key('legend-road-access'),
+              dot(roadAccessMarkerColor, ring: true),
+              'Road access',
+            ),
+          if (showSharedLocation)
+            item(
+              const Key('legend-shared-pickup'),
+              dot(pickupMarkerColor),
+              'Same location (e.g. 2, 3)',
+            ),
+          if (showRoute)
+            item(
+              const Key('legend-route'),
+              Container(
+                width: 18,
+                height: 4,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              'Driving route',
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Test seam that also receives the road polylines.
@@ -151,6 +422,7 @@ class ProposedRouteMap extends StatefulWidget {
 
 class _ProposedRouteMapState extends State<ProposedRouteMap> {
   final Map<int, BitmapDescriptor> _icons = {};
+  final Map<String, BitmapDescriptor> _groupIcons = {};
   final RouteCameraFit _camera = RouteCameraFit();
   RouteGeometry? _geometry;
   bool _loading = false;
@@ -246,11 +518,15 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
     }
   }
 
-  Future<BitmapDescriptor?> _icon(void Function(Canvas canvas) paint) async {
+  Future<BitmapDescriptor?> _icon(
+    void Function(Canvas canvas) paint, {
+    double size = 40,
+    int pixelWidth = 64,
+  }) async {
     final recorder = ui.PictureRecorder();
     paint(Canvas(recorder));
     final picture = recorder.endRecording();
-    final image = await picture.toImage(64, 64);
+    final image = await picture.toImage(pixelWidth, 64);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
     picture.dispose();
@@ -258,8 +534,8 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
         ? null
         : BitmapDescriptor.bytes(
             bytes.buffer.asUint8List(),
-            width: 40,
-            height: 40,
+            width: size * pixelWidth / 64,
+            height: size,
           );
   }
 
@@ -299,6 +575,26 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
     });
     if (!mounted) return;
     if (depot != null) setState(() => _icons[0] = depot);
+    // Road access: a small hollow teal ring, unlike the filled numbered pins.
+    final access = await _icon((canvas) {
+      canvas.drawCircle(
+        const Offset(32, 32),
+        26,
+        Paint()..color = Colors.white,
+      );
+      canvas.drawCircle(
+        const Offset(32, 32),
+        22,
+        Paint()..color = roadAccessMarkerColor,
+      );
+      canvas.drawCircle(
+        const Offset(32, 32),
+        11,
+        Paint()..color = Colors.white,
+      );
+    }, size: 26);
+    if (!mounted) return;
+    if (access != null) setState(() => _icons[_roadAccessIcon] = access);
     final count = routingRows(widget.route['stops'] ?? []).length;
     for (var number = 1; number <= count; number++) {
       final icon = await _icon((canvas) {
@@ -310,7 +606,7 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
         canvas.drawCircle(
           const Offset(32, 32),
           25,
-          Paint()..color = Colors.deepOrange,
+          Paint()..color = pickupMarkerColor,
         );
         _label(
           canvas,
@@ -325,11 +621,55 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
       if (!mounted) return;
       if (icon != null) setState(() => _icons[number] = icon);
     }
+    // Shared location: a rounded pill showing every stop number ("2, 3").
+    for (final group in pickupPinGroups(widget.route).where((g) => g.shared)) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: group.label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 25,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final width = (painter.width + 30).ceil().clamp(64, 192);
+      final icon = await _icon((canvas) {
+        final outer = RRect.fromRectAndRadius(
+          Rect.fromLTWH(3, 3, width - 6.0, 58),
+          const Radius.circular(29),
+        );
+        canvas.drawRRect(outer, Paint()..color = Colors.white);
+        canvas.drawRRect(outer.deflate(4), Paint()..color = pickupMarkerColor);
+        painter.paint(
+          canvas,
+          Offset(width / 2 - painter.width / 2, 32 - painter.height / 2),
+        );
+      }, pixelWidth: width);
+      if (!mounted) return;
+      if (icon != null) setState(() => _groupIcons[group.label] = icon);
+    }
+  }
+
+  void _showSharedStops(PickupPinGroup group) {
+    if (!mounted) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => SharedPickupStopsSheet(group: group),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final markers = proposedMarkers(widget.route, _icons);
+    final markers = proposedMarkers(
+      widget.route,
+      _icons,
+      groupIcons: _groupIcons,
+      onSharedPinTap: _showSharedStops,
+    );
     if (markers.isEmpty) {
       return const Text('Map coordinates unavailable for this saved response.');
     }
@@ -341,19 +681,21 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
       geometry,
       primary: Theme.of(context).colorScheme.primary,
     );
+    final access = roadAccessMarkers(widget.route, geometry, _icons);
+    final allMarkers = {...markers, ...access};
     final state = _fetches
         ? routeGeometryState(geometry, loading: _loading, failed: _failed)
         : RouteGeometryState.unavailable;
     final note = routeGeometryMessage(state);
     final map =
-        widget.geometryMapBuilder?.call(markers, polylines) ??
+        widget.geometryMapBuilder?.call(allMarkers, polylines) ??
         SizedBox(
           height: 280,
           child: Listener(
             // Any touch inside the map stops automatic camera fitting.
             onPointerDown: (_) => _camera.userInteracted(),
             child: buildRouteGoogleMap(
-              markers: markers,
+              markers: allMarkers,
               polylines: polylines,
               onMapCreated: (controller) {
                 _controller = controller;
@@ -366,6 +708,13 @@ class _ProposedRouteMapState extends State<ProposedRouteMap> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         map,
+        RouteMapLegend(
+          showRoadAccess: access.isNotEmpty,
+          showRoute: polylines.isNotEmpty,
+          showSharedLocation: pickupPinGroups(
+            widget.route,
+          ).any((group) => group.shared),
+        ),
         if (note != null)
           Padding(
             padding: const EdgeInsets.only(top: 6),

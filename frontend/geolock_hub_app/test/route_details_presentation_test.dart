@@ -459,7 +459,8 @@ void main() {
       tester.getTopLeft(badge).dx,
       greaterThan(tester.getTopLeft(title).dx),
     );
-    expect(find.text('Projected finish'), findsOneWidget);
+    expect(find.text('Expected pickup done'), findsOneWidget);
+    expect(find.text('Projected finish'), findsNothing);
     expect(find.text('Claim deadline'), findsOneWidget);
     expect(find.text('Hub Collection'), findsOneWidget);
     final notice = find.byKey(const Key('stop-reconciliation-task-0'));

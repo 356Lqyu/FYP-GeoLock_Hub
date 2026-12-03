@@ -294,7 +294,16 @@ void main() {
       expect(markers.map((m) => m.markerId.value).toSet(), {
         'depot',
         'pickup-1',
+        // Where the verified leg into task-0 meets the road (its last point).
+        'road-access-1',
       });
+      // The fixture builds the point as 3.0 + 2/100 (= 3.0199999999999996 in
+      // floating point), so compare with a tolerance far below a metre.
+      final roadAccess = markers
+          .singleWhere((m) => m.markerId.value == 'road-access-1')
+          .position;
+      expect(roadAccess.latitude, closeTo(3.02, 1e-9));
+      expect(roadAccess.longitude, closeTo(101.0, 1e-9));
       expect(
         markers
             .singleWhere((m) => m.markerId.value == 'depot')
