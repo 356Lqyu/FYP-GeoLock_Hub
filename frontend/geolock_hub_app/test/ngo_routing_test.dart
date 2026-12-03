@@ -1245,17 +1245,22 @@ void main() {
     await tester.ensureVisible(find.byTooltip('Route support'));
     await tester.tap(find.byTooltip('Route support'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(
-      find.text('View saved Proposed result (read only)'),
-    );
-    await tester.tap(find.text('View saved Proposed result (read only)'));
+    await tester.ensureVisible(find.text('View saved route proposal'));
+    await tester.tap(find.text('View saved route proposal'));
     await tester.pumpAndSettle();
-    expect(
-      find.text(
-        'Saved proposal. Eligibility and departure must be checked again before authorization.',
-      ),
-      findsOneWidget,
+    // The read succeeded: no failure message was shown.
+    expect(find.byKey(const Key('route-support-message')), findsNothing);
+    // Route Support is a lazily built list; the proposal renders below the
+    // summary and its collapsed Technical details, so scroll to it.
+    final savedNotice = find.text(
+      'Saved proposal. Eligibility and departure must be checked again before authorization.',
     );
+    await tester.scrollUntilVisible(
+      savedNotice,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(savedNotice, findsOneWidget);
     expect(find.textContaining('distance_only'), findsNothing);
     expect(find.textContaining('nearest_neighbour'), findsNothing);
     expect(find.textContaining('fcfs'), findsNothing);

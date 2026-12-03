@@ -3,6 +3,15 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+/// Worker codes meaning "a worker database login was unavailable before the
+/// next database call was sent": the request did not complete (planner) or the
+/// candidate was not attested (validator). Earlier idempotent steps may have
+/// been kept, so the SAME request and snapshot IDs are resent, never new ones.
+const databaseUnavailableCodes = {
+  'PLANNER_DATABASE_UNAVAILABLE',
+  'VALIDATOR_DATABASE_UNAVAILABLE',
+};
+
 /// Fixed messages/IDs only: never include headers, JWTs or raw socket responses.
 class RoutingRequestFailure extends StateError {
   RoutingRequestFailure(
@@ -104,6 +113,11 @@ class RoutingWorkerClient {
   final http.Client _client;
   final Duration timeout;
 
+  /// From the last successful `/health`: true when the worker verified every
+  /// database login before it started serving. Null for a worker that does
+  /// not report it. Lightweight: /health itself never opens a database session.
+  bool? databaseVerifiedAtStart;
+
   /// Build configuration only; independent of login, fleet and task eligibility.
   static String? configurationErrorCode(
     String value, {
@@ -167,6 +181,7 @@ class RoutingWorkerClient {
     if (!allowedUrl(baseUrl, projectRef: expectedProjectRef)) {
       throw StateError('Configure an approved routing worker URL.');
     }
+    databaseVerifiedAtStart = null;
     try {
       final request = http.Request('GET', Uri.parse(baseUrl).resolve('/health'))
         ..followRedirects = false;
@@ -185,6 +200,8 @@ class RoutingWorkerClient {
           httpStatus: response.statusCode,
         );
       }
+      final verified = value['database_verified_at_start'];
+      databaseVerifiedAtStart = verified is bool ? verified : null;
     } on TimeoutException {
       throw RoutingRequestFailure(
         'Planner connection check timed out. Check USB/ADB reverse; no new snapshot was requested',
@@ -322,6 +339,10 @@ class RoutingWorkerClient {
         'RPC_OUTCOME_UNKNOWN_RETRY_SAME_REQUEST' ||
         'UPSTREAM_OUTCOME_UNKNOWN_RETRY' =>
           'Outcome is not confirmed. Retry the same request.',
+        'PLANNER_DATABASE_UNAVAILABLE' =>
+          'The planner could not reach its database. The request was not completed',
+        'VALIDATOR_DATABASE_UNAVAILABLE' =>
+          'Route validation is unavailable. The route has not been authorised or started',
         'AUTHENTICATION_OR_PERMISSION_DENIED' ||
         'AUTHENTICATION_REQUIRED' => 'Sign in again before planning.',
         _ =>
@@ -352,6 +373,8 @@ class RoutingWorkerClient {
         'WORKER_BUSY_RETRY_SAME_REQUEST',
         'RPC_OUTCOME_UNKNOWN_RETRY_SAME_REQUEST',
         'UPSTREAM_OUTCOME_UNKNOWN_RETRY',
+        'PLANNER_DATABASE_UNAVAILABLE',
+        'VALIDATOR_DATABASE_UNAVAILABLE',
         'AUTHENTICATION_OR_PERMISSION_DENIED',
         'AUTHENTICATION_REQUIRED',
       };
@@ -363,16 +386,21 @@ class RoutingWorkerClient {
             'INVALID_UUID',
           }.contains(code);
       final recognized = known.contains(code) || savedResultCode;
+      const confirmedUnprocessed = databaseUnavailableCodes;
       throw failure(
         message,
         recognized ? code! : 'PLANNER_HTTP_REJECTED',
         status: response.statusCode,
         contractDiagnostic: diagnostic,
+        // A worker database-unavailable code is a definite answer: the worker
+        // failed before sending its next database call, so nothing is in an
+        // uncertain state. Same request and snapshot IDs are safe to resend.
         unknown:
-            !recognized ||
-            response.statusCode >= 500 ||
-            response.statusCode == 429 ||
-            code == 'JOB_IN_PROGRESS_RETRY_SAME_REQUEST',
+            !confirmedUnprocessed.contains(code) &&
+            (!recognized ||
+                response.statusCode >= 500 ||
+                response.statusCode == 429 ||
+                code == 'JOB_IN_PROGRESS_RETRY_SAME_REQUEST'),
       );
     }
     try {

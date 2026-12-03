@@ -18,6 +18,7 @@ from .journal import Journal
 from .planner_service import RoutingWorker
 from .exact_pilot import ExactRouteWorkflow
 from ..database.supabase_rpc import DEV, RoleRpc, SupabaseAuth, encode, uuid
+from .safe_failure import safe_failure
 from ..environment import active as active_environment
 from .validator_service import Validator, RemoteValidator
 
@@ -61,6 +62,13 @@ def request_event(value):
                               'category','validation_stage','validation_code','field') if k in value}
     code=value.get('sqlstate')
     if isinstance(code,str) and len(code)==5 and code.isalnum():safe['sqlstate']=code
+    # Fixed classification labels from safe_failure only; never raw error text.
+    domain=value.get('failure_domain')
+    if isinstance(domain,str) and domain.replace('_','').isalnum() and domain.isupper() and len(domain)<=60:
+        safe['failure_domain']=domain
+    markers=value.get('markers')
+    if isinstance(markers,list) and all(isinstance(m,str) and m.endswith('_MARKER') and m.replace('_','').isalnum() and m.isupper() for m in markers):
+        safe['markers']=markers
     for key in ('request_id','snapshot_id'):
         try:safe[key]=uuid(value[key])
         except (KeyError,WorkerError):pass
@@ -89,6 +97,20 @@ class Application:
         self.combined_enabled=combined_enabled
         self.exact_enabled=exact_enabled
         self._slots=threading.BoundedSemaphore(1)
+        # Set only by verify_database_roles() before serving; reported by /health.
+        self.database_verified=False
+
+    def database_roles(self):
+        """Every database login this process needs: (role, RoleRpc)."""
+        if not self.active: return []
+        if self.validator is not None: return [('geolock_validator',self.validator.rpc)]
+        if self.worker is None: return []
+        return [('geolock_planner',self.worker.planner),('geolock_graph_worker',self.worker.graph.rpc)]
+
+    def health(self):
+        """Lightweight: no database I/O per request; reports the startup check only."""
+        return {'status':'ACTIVE' if self.active else 'DISABLED','project_ref':self.project_ref,
+                'database_verified_at_start':self.database_verified is True}
 
     def dispatch(self,path,bearer,body):
         check(self.active,'WORKER_NOT_ACTIVATED',503)
@@ -141,6 +163,35 @@ class Application:
         finally: self._slots.release()
 
 
+def verify_database_roles(app, *, emit=print):
+    """Startup gate: log in once with every required worker role before serving.
+
+    Runs RoleRpc.now() (SET LOCAL ROLE, login safety check, SELECT clock_timestamp())
+    with no writes. On failure, emits fixed labels only and raises; the server is
+    never created and ACTIVE is never printed.
+    """
+    for role,rpc in app.database_roles():
+        captured={}
+        previous=getattr(rpc,'failure_observer',None)
+        def observe(error,phase,captured=captured,previous=previous):
+            captured.update(safe_failure(error,phase))
+            if previous:
+                try:previous(error,phase)
+                except Exception:pass
+        rpc.failure_observer=observe
+        try:
+            rpc.now()
+        except WorkerError as error:
+            failure={k:captured[k] for k in ('failed_operation','failure_domain','markers','sqlstate') if k in captured}
+            emit(encode({'status':'DATABASE_VERIFICATION_FAILED','role':role,'error_code':error.code,'failure':failure,
+                         'project_ref':app.project_ref,'serving':False}))
+            raise WorkerError('DATABASE_VERIFICATION_FAILED',503) from None
+        finally:
+            rpc.failure_observer=previous
+    app.database_verified=bool(app.database_roles())
+    return app.database_verified
+
+
 def isolated_state_root(value, environment):
     """Non-DEV environments: an explicit state folder stamped with its environment.
 
@@ -173,8 +224,11 @@ def application_from_env(mode, env=os.environ, *, rpc_factory=RoleRpc):
     try:
         def runtime_rpc(dsn,role):
             rpc=rpc_factory(dsn,role)
-            rpc.failure_observer=lambda error,phase:request_event(dict(stage='rpc_failed',role=role,
-                rpc_phase=phase,exception_type=type(error).__name__,sqlstate=getattr(error,'sqlstate',None)))
+            def observe(error,phase):
+                labels=safe_failure(error,phase)
+                request_event(dict(stage='rpc_failed',role=role,rpc_phase=phase,exception_type=type(error).__name__,
+                    sqlstate=getattr(error,'sqlstate',None),failure_domain=labels['failure_domain'],markers=labels['markers']))
+            rpc.failure_observer=observe
             return rpc
         age=int(env.get('GEOLOCK_MAX_SNAPSHOT_AGE_SECONDS','300'))
         check(1<=age<=1800,'INVALID_FRESHNESS_LIMIT',503)
@@ -220,7 +274,7 @@ def make_handler(app, *, origins=()):
             self.end_headers();self.wfile.write(raw)
         def do_GET(self):
             self._send(200 if self.path=='/health' else 404,
-              {'status':'ACTIVE' if app.active else 'DISABLED','project_ref':app.project_ref} if self.path=='/health' else {'error':{'code':'NOT_FOUND'}})
+              app.health() if self.path=='/health' else {'error':{'code':'NOT_FOUND'}})
         def do_OPTIONS(self):
             if self.headers.get('Origin') not in origins:
                 self._send(403,{'error':{'code':'ORIGIN_NOT_ALLOWED'}});return
@@ -281,6 +335,8 @@ def main(*,rpc_factory=RoleRpc):
         check(args.host in ('127.0.0.1','localhost','::1') or bool(cert and key),'TLS_REQUIRED_FOR_EXTERNAL_BIND',503)
         origins=tuple(filter(None,os.environ.get('GEOLOCK_CORS_ORIGINS','').split(',')))
         check('*' not in origins,'EXPLICIT_CORS_ORIGINS_REQUIRED',503)
+        # Never serve (or print ACTIVE) unless every required database login works.
+        if app.active: verify_database_roles(app)
         server=ThreadingHTTPServer((args.host,args.port or (8788 if args.mode=='validator' else 8787)),make_handler(app,origins=origins))
         server.daemon_threads=True
         if cert and key:

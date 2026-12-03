@@ -51,9 +51,23 @@ class ReadOnlyProbeTests(unittest.TestCase):
         self.assertEqual(rpc.failure['failed_operation'],'set_transaction_read_only')
         conn.close.assert_called_once()
 
-    def test_write_worker_unknown_outcome_contract_unchanged(self):
+    def test_write_worker_connect_failure_is_known_unsent(self):
+        # Changed contract (approved 2 Dec 2026): a failure while connecting means
+        # the RPC was never sent, so its outcome is known (nothing executed).
         def fail(): raise psycopg.OperationalError('synthetic disconnect')
         rpc=RoleRpc('', 'geolock_graph_worker',connect=fail)
+        with self.assertRaises(WorkerError) as result: rpc.call('store_routing_matrix',GRAPH,GRAPH,{})
+        self.assertEqual(result.exception.code,'PLANNER_DATABASE_UNAVAILABLE')
+        self.assertTrue(result.exception.retryable)
+
+    def test_write_worker_unknown_outcome_contract_unchanged_after_send(self):
+        conn=MagicMock(); cur=conn.cursor.return_value.__enter__.return_value
+        def execute(sql,params=None):
+            if sql.startswith('SELECT public.store_routing_matrix'):
+                raise psycopg.OperationalError('synthetic disconnect')
+        cur.execute.side_effect=execute; cur.fetchone.return_value=(True,)
+        conn.__enter__.return_value=conn
+        rpc=RoleRpc('', 'geolock_graph_worker',connect=lambda:conn)
         with self.assertRaises(WorkerError) as result: rpc.call('store_routing_matrix',GRAPH,GRAPH,{})
         self.assertEqual(result.exception.code,'RPC_OUTCOME_UNKNOWN_RETRY_SAME_REQUEST')
         self.assertTrue(result.exception.retryable)

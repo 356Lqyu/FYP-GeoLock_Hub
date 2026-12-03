@@ -1,5 +1,69 @@
+/// Honest Check connection result: /health proves reachability and project
+/// only. Database logins are confirmed only if the worker says it verified them
+/// before it started serving.
+String plannerConnectionMessage(bool? databaseVerified) =>
+    databaseVerified == true
+    ? 'Planner is running for this project and verified its database logins when it started. '
+          'No snapshot or route was created.'
+    : 'Planner is reachable for this project. This check does not confirm its database logins. '
+          'No snapshot or route was created.';
+
+/// Banner wording for a saved request a worker reported as not processed.
+(String, String) notProcessedPlanningNotice(Object? failureCode) =>
+    failureCode == 'VALIDATOR_DATABASE_UNAVAILABLE'
+    ? (
+        'Route validation unavailable',
+        'The independent validator could not reach its database. The route has not been '
+            'authorised or started. Try again to resend the same saved request.',
+      )
+    : (
+        'Route request not completed',
+        'The route planner could not reach its database, so this request was not completed. '
+            'No route was authorised or started. Try again to resend the same saved request.',
+      );
+
+/// Banner wording for a saved request that is too old to resend (the worker
+/// answered SNAPSHOT_STALE). It stays saved until the server proves it finished.
+(String, String) stalePlanningNotice() => (
+  'Saved route request expired',
+  'This saved request is too old to send again. Open Route support and check its outcome; '
+      'when the server confirms it is finished, retire it and generate a new route.',
+);
+
+/// Route Support: the plain-language summary shown for a saved planning
+/// request. Identifiers and error codes live under "Technical details".
+const savedPlanningSummary =
+    'Your previous route request could not be confirmed. '
+    'Check its status before creating another route.';
+
+/// Route Support: what "Check request status" found, in plain language.
+/// Presentation only; whether a request may be closed is decided by the
+/// repository's server-evidence checks, never by this text.
+String historicalOutcomeMessage(Object? outcome) => switch (outcome) {
+  'EXPIRED_NO_COMMIT' =>
+    'This request has expired and no route was created from it. '
+        'You can close it and create a new route.',
+  'EXPIRED_UNATTESTED' =>
+    'This request has expired. Its route was never approved, so it can no longer be started. '
+        'You can close it and create a new route.',
+  'CANDIDATE_EXISTS' =>
+    'A route proposal from this request is still on record, so the request is kept for now. '
+        'Check again later.',
+  'COMMITTED_ROUTE' =>
+    'A route was already created from this request. Find it in Pickup Routes.',
+  _ =>
+    'The status of this request is not confirmed yet, so it is kept for now. '
+        'Try checking again in a few minutes.',
+};
+
 /// Presentation only. Protected RPC flags remain the source of action authority.
 String? routingFailureMessage(String? code) => switch (code) {
+  'PLANNER_DATABASE_UNAVAILABLE' =>
+    'The route planner could not reach its database, so this request was not completed. '
+        'No route was authorised or started. Try again with the saved request.',
+  'VALIDATOR_DATABASE_UNAVAILABLE' =>
+    'Independent route validation is unavailable. The route has not been authorised or started. '
+        'Try again with the saved request.',
   'PLANNER_HEALTH_REJECTED' =>
     'The planner did not confirm it is active for this project.',
   'PLANNER_HEALTH_TIMEOUT' => 'The planner connection check timed out.',

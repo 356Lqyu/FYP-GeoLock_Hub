@@ -14,6 +14,20 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def disabled_health_ok(status, value, project_ref):
+    """An isolated, unactivated worker must answer exactly this /health.
+
+    Phase 1 added database_verified_at_start. A disabled worker never opens a
+    database session, so it must report False (the boolean, not 0 or null),
+    with no other keys and never ACTIVE.
+    """
+    return (status == 200 and isinstance(value, dict)
+            and set(value) == {'project_ref', 'status', 'database_verified_at_start'}
+            and value['project_ref'] == project_ref
+            and value['status'] == 'DISABLED'
+            and value['database_verified_at_start'] is False)
+
+
 def main():
     # Child processes cannot inherit activation, credentials or libpq overrides.
     env = {k: v for k, v in os.environ.items()
@@ -64,9 +78,11 @@ def main():
             while process.poll() is None and time.monotonic() < deadline:
                 try:
                     with opener.open(f'http://127.0.0.1:{port}/health', timeout=1) as response:
-                        value = json.load(response)
-                        assert response.status == 200 and value == {
-                            'project_ref': environment.project_ref, 'status': 'DISABLED'}
+                        status, value = response.status, json.load(response)
+                    if not disabled_health_ok(status, value, environment.project_ref):
+                        # A server answered with the wrong contract: fail, do not retry.
+                        result.update(status='FAIL', http_status=status, health=value)
+                        break
                     result.update(status='PASS', health=value)
                     break
                 except (OSError, ValueError):
