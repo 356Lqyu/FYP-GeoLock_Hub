@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'ngo_routing_repository.dart';
@@ -126,6 +127,87 @@ class RouteGeometry {
               ),
     ]),
   );
+}
+
+/// Where each pickup's verified road path meets the road (its road node),
+/// keyed by task ID: the last point of a drawn leg into the stop, otherwise
+/// the first point of a drawn leg out of it. Only drawable (VERIFIED, with
+/// points) legs count, so a HIDDEN or UNAVAILABLE leg never yields a point:
+/// nothing is invented. Call it on geometry already limited to the shown
+/// pickups (see [RouteGeometry.limitedTo]).
+Map<String, LatLng> roadAccessPoints(RouteGeometry? geometry) {
+  final result = <String, LatLng>{};
+  for (final leg in geometry?.legs ?? const <RouteLeg>[]) {
+    if (!leg.drawable) continue;
+    final to = leg.toTask, from = leg.fromTask;
+    if (to != null) result.putIfAbsent(to, () => leg.points.last);
+    if (from != null) result.putIfAbsent(from, () => leg.points.first);
+  }
+  return result;
+}
+
+/// Great-circle distance in metres (display decisions only, never routing).
+double metresBetween(LatLng a, LatLng b) {
+  const earth = 6371008.8;
+  double rad(double degrees) => degrees * math.pi / 180;
+  final dLat = rad(b.latitude - a.latitude);
+  final dLon = rad(b.longitude - a.longitude);
+  final h =
+      math.pow(math.sin(dLat / 2), 2) +
+      math.cos(rad(a.latitude)) *
+          math.cos(rad(b.latitude)) *
+          math.pow(math.sin(dLon / 2), 2);
+  return 2 * earth * math.asin(math.min(1, math.sqrt(h)));
+}
+
+/// Two map points closer than this are drawn as one marker.
+const sameMapSpotMetres = 3.0;
+
+/// One road-access marker: a road point and the stop numbers that use it.
+class RoadAccessSpot {
+  RoadAccessSpot(this.position, int stop) : stops = [stop];
+  final LatLng position;
+  final List<int> stops;
+
+  String get title => 'Road access for ${stopNumbersLabel(stops)}';
+}
+
+/// "stop 2", "stops 2 and 3", "stops 1, 2 and 3".
+String stopNumbersLabel(List<int> stops) {
+  if (stops.length == 1) return 'stop ${stops.single}';
+  final head = stops.sublist(0, stops.length - 1).join(', ');
+  return 'stops $head and ${stops.last}';
+}
+
+/// Road-access markers for the shown pickups, in stop order.
+///
+/// [stops] are (stop number, task ID, pickup location); a stop without a
+/// shown pickup location gets no road-access marker. A road point is left out
+/// when it is on top of a pickup pin or the depot (that pin already marks the
+/// spot), and stops sharing one road node share one marker.
+List<RoadAccessSpot> roadAccessSpots({
+  required List<(int, Object?, LatLng?)> stops,
+  required Map<String, LatLng> access,
+  LatLng? depot,
+}) {
+  final pins = [?depot, for (final (_, _, pickup) in stops) ?pickup];
+  final spots = <RoadAccessSpot>[];
+  for (final (number, task, pickup) in stops) {
+    final point = access[task];
+    if (pickup == null || point == null) continue;
+    if (pins.any((pin) => metresBetween(pin, point) <= sameMapSpotMetres)) {
+      continue;
+    }
+    final shared = spots.where(
+      (spot) => metresBetween(spot.position, point) <= sameMapSpotMetres,
+    );
+    if (shared.isNotEmpty) {
+      shared.first.stops.add(number);
+    } else {
+      spots.add(RoadAccessSpot(point, number));
+    }
+  }
+  return spots;
 }
 
 /// Road polylines of the verified legs: remaining/planned legs solid in

@@ -2189,6 +2189,12 @@ class _NgoRouteDetailPageState extends NgoSessionPage<NgoRouteDetailPage> {
                       'latitude': stop['pickup_latitude'],
                       'longitude': stop['pickup_longitude'],
                       'display_name': pickupTitle(_stopIdentity(stop)),
+                      // HB-/DN- reference for the shared-location stop list,
+                      // from the NGO's own claim (same as the stop cards).
+                      'pickup_reference': pickupReference(_stopIdentity(stop)),
+                      'pickup_reference_label': pickupReferenceLabel(
+                        _stopIdentity(stop)['source_type'],
+                      ),
                       'display_address': routeDisplayAddress(
                         stop['pickup_address'],
                       ),
