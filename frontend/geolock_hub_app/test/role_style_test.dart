@@ -31,15 +31,32 @@ void main() {
 
   test('shared reconciliation states get distinct, Hub Admin tones', () {
     final tones = {
-      GeoLockStatusText.actionRequired: geoStatusTone(GeoLockStatusText.actionRequired),
-      GeoLockStatusText.awaitingCounterpart: geoStatusTone(GeoLockStatusText.awaitingCounterpart),
-      GeoLockStatusText.resolvedCollected: geoStatusTone(GeoLockStatusText.resolvedCollected),
-      GeoLockStatusText.resolvedReleased: geoStatusTone(GeoLockStatusText.resolvedReleased),
-      GeoLockStatusText.reconciliationRequired: geoStatusTone(GeoLockStatusText.reconciliationRequired),
+      GeoLockStatusText.actionRequired: geoStatusTone(
+        GeoLockStatusText.actionRequired,
+      ),
+      GeoLockStatusText.awaitingCounterpart: geoStatusTone(
+        GeoLockStatusText.awaitingCounterpart,
+      ),
+      GeoLockStatusText.resolvedCollected: geoStatusTone(
+        GeoLockStatusText.resolvedCollected,
+      ),
+      GeoLockStatusText.resolvedReleased: geoStatusTone(
+        GeoLockStatusText.resolvedReleased,
+      ),
+      GeoLockStatusText.reconciliationRequired: geoStatusTone(
+        GeoLockStatusText.reconciliationRequired,
+      ),
     };
-    expect(tones.values.toSet(), hasLength(5), reason: 'each is visually distinct');
+    expect(
+      tones.values.toSet(),
+      hasLength(5),
+      reason: 'each is visually distinct',
+    );
     expect(geoStatusTone(GeoLockStatusText.underReview), HubColors.blue);
-    expect(geoStatusTone(GeoLockStatusText.expiredAwaitingRecovery), HubColors.amber);
+    expect(
+      geoStatusTone(GeoLockStatusText.expiredAwaitingRecovery),
+      HubColors.amber,
+    );
     expect(geoStatusTone(GeoLockStatusText.expiredReleased), HubColors.muted);
     expect(geoStatusTone('Next pickup — blocked'), HubColors.red);
     expect(
@@ -49,7 +66,9 @@ void main() {
     expect(geoStatusTone('Something new'), HubColors.ink);
   });
 
-  testWidgets('role theme gives cards the Hub Admin card style', (tester) async {
+  testWidgets('role theme gives cards the Hub Admin card style', (
+    tester,
+  ) async {
     late ThemeData inside;
     await tester.pumpWidget(
       MaterialApp(
@@ -74,7 +93,9 @@ void main() {
   testWidgets('status pill stays a Chip with the same label', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(
-        home: Scaffold(body: GeoStatusChip(GeoLockStatusText.reconciliationRequired)),
+        home: Scaffold(
+          body: GeoStatusChip(GeoLockStatusText.reconciliationRequired),
+        ),
       ),
     );
     expect(
@@ -94,7 +115,10 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: ClaimCoordinationPanel(claimId: 'claim-1', repository: repo()),
+            body: ClaimCoordinationPanel(
+              claimId: 'claim-1',
+              repository: repo(),
+            ),
           ),
         ),
       );

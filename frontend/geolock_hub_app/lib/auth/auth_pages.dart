@@ -519,9 +519,7 @@ class _RegistrationPageState extends State<RegistrationPage> {
       'phone': phone.text.trim().isEmpty ? null : phone.text.trim(),
     };
     if (role == 'NGO') {
-      pending.addAll({
-        'ngo_name': ngoName.text.trim(),
-      });
+      pending.addAll({'ngo_name': ngoName.text.trim()});
     }
     try {
       final response = await AuthController.instance.signUp(
@@ -1233,7 +1231,10 @@ class _HubRegistrationPageState extends State<HubRegistrationPage> {
       final facilities = widget.draft?['facilities'];
       if (facilities is Map) {
         try {
-          await HubService.saveFacilities(hubId, HubFacilities.fromJson(facilities));
+          await HubService.saveFacilities(
+            hubId,
+            HubFacilities.fromJson(facilities),
+          );
         } catch (_) {
           // Not fatal: the admin can tick them again in Categories, hours & storage.
         }

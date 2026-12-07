@@ -98,7 +98,9 @@ class Backend {
 
   Map<String, dynamic> detail() {
     final current = states.indexWhere((s) => s == 'DISPATCHED');
-    final next = current >= 0 ? current : states.indexWhere((s) => s == 'PLANNED');
+    final next = current >= 0
+        ? current
+        : states.indexWhere((s) => s == 'PLANNED');
     return {
       'contract': 'geolock.ngo-routing.v1',
       'ngo_id': ngo,
@@ -115,7 +117,8 @@ class Backend {
       'total_load_kg': 25,
       'pickup_count': 2,
       'departure_at': '2026-11-18T01:10:00Z',
-      'actual_started_at': states.every((s) => s == 'PLANNED' || s == 'CONFIRMED')
+      'actual_started_at':
+          states.every((s) => s == 'PLANNED' || s == 'CONFIRMED')
           ? null
           : '2026-11-18T01:10:00Z',
       'depot': {'latitude': 3.2, 'longitude': 101.6},
@@ -171,8 +174,18 @@ class Backend {
           'authorization_enforced': true,
           'eligible_tasks': [
             if (routeId == null) ...[
-              {'task_id': 't0', 'claim_id': 'c0', 'title': 'Rice', 'load_kg': 12},
-              {'task_id': 't1', 'claim_id': 'c1', 'title': 'Oil', 'load_kg': 13},
+              {
+                'task_id': 't0',
+                'claim_id': 'c0',
+                'title': 'Rice',
+                'load_kg': 12,
+              },
+              {
+                'task_id': 't1',
+                'claim_id': 'c1',
+                'title': 'Oil',
+                'load_kg': 13,
+              },
             ],
           ],
           'routes': [
@@ -297,7 +310,8 @@ class Backend {
       'dispatch_authority_issued': false,
       'outcome': 'CANDIDATE_READY',
       'methods': [
-        for (final m in ['fcfs', 'nearest_neighbour', 'proposed']) methodPlan(m),
+        for (final m in ['fcfs', 'nearest_neighbour', 'proposed'])
+          methodPlan(m),
       ],
     };
   }
@@ -313,4 +327,3 @@ class Backend {
         fail('No combined capability read expected'),
   );
 }
-

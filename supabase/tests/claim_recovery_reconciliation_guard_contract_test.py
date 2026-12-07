@@ -58,7 +58,12 @@ class ReconciliationGuardContracts(unittest.TestCase):
             ('20261027_persisted_donation_lifecycle.sql','a3a06df1cf551f6f8a92b03d85167efa0828c8f1abdd47e309d4f01d2cbfbf63'),
             ('20261028_claim_card_expiry_and_paused_recovery.sql','4e02dc1e1f34ff10e343b15ae23e0b236ff2fc8e9dcecb13ba6e32c199ee70dc'),
             ('20261029_fix_claim_recovery_listing_expiration_race.sql','064b1e4cd5b5cd38e1f77b91364af5ed99221926455d5d64ae7a4b70c1c31e7d')):
-            self.assertEqual(hashlib.sha256((ROOT/'supabase/migrations'/name).read_bytes()).hexdigest(),digest)
+            # Git stores these deployed migrations with LF line endings; a Windows checkout
+            # (core.autocrlf) gives them CRLF. Hash the stored LF form so the pinned digests
+            # stay meaningful on every OS. Any other byte change, including a stray CR, fails.
+            data=(ROOT/'supabase/migrations'/name).read_bytes().replace(b'\r\n',b'\n')
+            self.assertNotIn(b'\r',data,name)
+            self.assertEqual(hashlib.sha256(data).hexdigest(),digest,name)
 
 
 if __name__=='__main__':

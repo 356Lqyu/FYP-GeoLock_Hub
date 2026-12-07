@@ -45,12 +45,26 @@ if ($pooled) {
 if ($Environment -eq 'DEV') {
     $ca = (Read-Host 'DEV database CA certificate full path, or Enter for system trust').Trim()
 } else {
-    $ca = (Read-Host ($label + ' database CA certificate full path (required, e.g. prod-ca-2021.crt)')).Trim()
+    # The public Supabase Root 2021 CA is bundled with the repository. Press Enter to use it,
+    # or type the full path of another CA file. Located relative to this script, so it works
+    # wherever the repository is cloned. TLS stays sslmode=verify-full either way.
+    $bundledCa = Join-Path (Split-Path -Parent $PSScriptRoot) 'certificates\prod-ca-2021.crt'
+    $hasBundledCa = Test-Path -LiteralPath $bundledCa -PathType Leaf
+    if ($hasBundledCa) {
+        $bundledCa = (Resolve-Path -LiteralPath $bundledCa).Path
+        $ca = (Read-Host ($label + ' database CA certificate full path, or Enter for the bundled ' + $bundledCa)).Trim()
+        if (-not $ca) { $ca = $bundledCa }
+    } else {
+        $ca = (Read-Host ($label + ' database CA certificate full path (required, e.g. prod-ca-2021.crt)')).Trim()
+    }
     if (-not $ca) { throw 'A CA certificate file is required for verify-full TLS.' }
 }
 if (-not $ca) { $ca = 'system' }
 elseif (-not (Test-Path -LiteralPath $ca -PathType Leaf)) { throw 'CA certificate file not found.' }
 else { $ca = (Resolve-Path -LiteralPath $ca).Path }
+if ($ca -ne 'system') {
+    Write-Host ('CA certificate: ' + $ca + '  SHA-256 ' + (Get-FileHash -LiteralPath $ca -Algorithm SHA256).Hash)
+}
 if ($Environment -ne 'DEV') { $ca = $ca.Replace('\', '/') }
 $graph = Read-Host -AsSecureString 'Password set with password geolock_graph_login'
 $planner = Read-Host -AsSecureString 'Password set with password geolock_planner_login'

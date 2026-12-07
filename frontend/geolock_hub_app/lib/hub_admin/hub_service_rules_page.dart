@@ -67,7 +67,9 @@ class _HubServiceRulesPageState extends State<HubServiceRulesPage> {
   }
 
   Future<void> _save() async {
-    final problem = _accepted.isEmpty ? 'Choose at least one category.' : _hours.validate();
+    final problem = _accepted.isEmpty
+        ? 'Choose at least one category.'
+        : _hours.validate();
     if (problem != null) {
       hubToast(context, problem);
       return;
@@ -100,7 +102,9 @@ class _HubServiceRulesPageState extends State<HubServiceRulesPage> {
             onRetry: () => setState(() => _rules = _load()),
           );
         }
-        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
           children: [
@@ -194,7 +198,10 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
 
   Future<void> _editSlot(String day, int index, {required bool closing}) async {
     final slot = _hours.days[day]![index];
-    final value = await _pickTime(closing ? slot.close : slot.open, closing: closing);
+    final value = await _pickTime(
+      closing ? slot.close : slot.open,
+      closing: closing,
+    );
     if (value == null || !mounted) return;
     _change(() {
       _hours.days[day]![index] = closing
@@ -209,23 +216,35 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
     }
   });
 
-  void _usePreset(List<HubTimeSlot> weekday, List<HubTimeSlot> weekend) => _change(() {
-    for (final day in hubWeekdays) {
-      _hours.days[day] = [...(day == 'sat' || day == 'sun' ? weekend : weekday)];
-    }
-  });
+  void _usePreset(List<HubTimeSlot> weekday, List<HubTimeSlot> weekend) =>
+      _change(() {
+        for (final day in hubWeekdays) {
+          _hours.days[day] = [
+            ...(day == 'sat' || day == 'sun' ? weekend : weekday),
+          ];
+        }
+      });
 
   /// Next opening after a break: one hour after the last closing time, for up to 4 hours.
   void _addAfterBreak(String day) {
     final slots = _hours.days[day]!;
-    final lastClose = slots.map((s) => s.closeMinute).reduce((a, b) => a > b ? a : b);
+    final lastClose = slots
+        .map((s) => s.closeMinute)
+        .reduce((a, b) => a > b ? a : b);
     final start = lastClose + 60;
     if (start > 23 * 60) {
-      hubToast(context, 'No time left in the day after ${hubTimeLabel(slots.last.close)}.');
+      hubToast(
+        context,
+        'No time left in the day after ${hubTimeLabel(slots.last.close)}.',
+      );
       return;
     }
     final end = start + 4 * 60 >= 24 * 60 ? 24 * 60 : start + 4 * 60;
-    _change(() => slots.add(HubTimeSlot(_text(start), end == 24 * 60 ? '24:00' : _text(end))));
+    _change(
+      () => slots.add(
+        HubTimeSlot(_text(start), end == 24 * 60 ? '24:00' : _text(end)),
+      ),
+    );
   }
 
   static String _text(int minutes) =>
@@ -241,15 +260,16 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
           ActionChip(
             avatar: const Icon(Icons.business_center_outlined, size: 18),
             label: const Text('Mon–Fri 9–5'),
-            onPressed: () => _usePreset(const [HubTimeSlot('09:00', '17:00')], const []),
+            onPressed: () =>
+                _usePreset(const [HubTimeSlot('09:00', '17:00')], const []),
           ),
           ActionChip(
             avatar: const Icon(Icons.restaurant_outlined, size: 18),
             label: const Text('Mon–Fri 9–5, lunch 1–2'),
-            onPressed: () => _usePreset(
-              const [HubTimeSlot('09:00', '13:00'), HubTimeSlot('14:00', '17:00')],
-              const [],
-            ),
+            onPressed: () => _usePreset(const [
+              HubTimeSlot('09:00', '13:00'),
+              HubTimeSlot('14:00', '17:00'),
+            ], const []),
           ),
           ActionChip(
             avatar: const Icon(Icons.calendar_month_outlined, size: 18),
@@ -313,7 +333,9 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
           Switch(
             value: open,
             onChanged: (on) => _change(() {
-              _hours.days[day] = on ? [const HubTimeSlot('09:00', '17:00')] : [];
+              _hours.days[day] = on
+                  ? [const HubTimeSlot('09:00', '17:00')]
+                  : [];
             }),
           ),
           SizedBox(
@@ -324,7 +346,9 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
               child: Text(
                 label,
                 style: TextStyle(
-                  fontWeight: day == hubTodayKey() ? FontWeight.w800 : FontWeight.w600,
+                  fontWeight: day == hubTodayKey()
+                      ? FontWeight.w800
+                      : FontWeight.w600,
                 ),
               ),
             ),
@@ -341,7 +365,10 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
                               _timeBox(day, i, closing: false),
                               const Padding(
                                 padding: EdgeInsets.symmetric(horizontal: 6),
-                                child: Text('to', style: TextStyle(color: HubColors.muted)),
+                                child: Text(
+                                  'to',
+                                  style: TextStyle(color: HubColors.muted),
+                                ),
                               ),
                               _timeBox(day, i, closing: true),
                               if (i == 0)
@@ -353,7 +380,8 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
                               else
                                 IconButton(
                                   tooltip: 'Remove this time',
-                                  onPressed: () => _change(() => slots.removeAt(i)),
+                                  onPressed: () =>
+                                      _change(() => slots.removeAt(i)),
                                   icon: const Icon(Icons.delete_outline),
                                 ),
                             ],
@@ -364,7 +392,10 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
                         child: TextButton.icon(
                           onPressed: () => _copyToAllDays(day),
                           icon: const Icon(Icons.copy_all_outlined, size: 16),
-                          label: const Text('Copy to every day', style: TextStyle(fontSize: 12)),
+                          label: const Text(
+                            'Copy to every day',
+                            style: TextStyle(fontSize: 12),
+                          ),
                         ),
                       ),
                     ],
@@ -375,9 +406,16 @@ class _HubHoursEditorState extends State<HubHoursEditor> {
                       alignment: Alignment.centerLeft,
                       child: Row(
                         children: [
-                          Icon(Icons.bedtime_outlined, size: 20, color: HubColors.muted),
+                          Icon(
+                            Icons.bedtime_outlined,
+                            size: 20,
+                            color: HubColors.muted,
+                          ),
                           SizedBox(width: 6),
-                          Text('Closed', style: TextStyle(color: HubColors.muted)),
+                          Text(
+                            'Closed',
+                            style: TextStyle(color: HubColors.muted),
+                          ),
                         ],
                       ),
                     ),
@@ -395,25 +433,33 @@ class HubFacilitiesEditor extends StatefulWidget {
 
   /// Called after a tick changes (e.g. to update the category warnings).
   final VoidCallback? onChanged;
-  const HubFacilitiesEditor({super.key, required this.facilities, this.onChanged});
+  const HubFacilitiesEditor({
+    super.key,
+    required this.facilities,
+    this.onChanged,
+  });
 
   @override
   State<HubFacilitiesEditor> createState() => _HubFacilitiesEditorState();
 }
 
 class _HubFacilitiesEditorState extends State<HubFacilitiesEditor> {
-  Widget _tick(String title, String example, bool value, ValueChanged<bool> onChanged) =>
-      CheckboxListTile(
-        contentPadding: EdgeInsets.zero,
-        controlAffinity: ListTileControlAffinity.leading,
-        value: value,
-        onChanged: (on) {
-          setState(() => onChanged(on ?? false));
-          widget.onChanged?.call();
-        },
-        title: Text(title),
-        subtitle: Text(example, style: const TextStyle(fontSize: 12)),
-      );
+  Widget _tick(
+    String title,
+    String example,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) => CheckboxListTile(
+    contentPadding: EdgeInsets.zero,
+    controlAffinity: ListTileControlAffinity.leading,
+    value: value,
+    onChanged: (on) {
+      setState(() => onChanged(on ?? false));
+      widget.onChanged?.call();
+    },
+    title: Text(title),
+    subtitle: Text(example, style: const TextStyle(fontSize: 12)),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -502,7 +548,10 @@ class HubCategoryPicker extends StatelessWidget {
                         child: Icon(
                           hubNeedIcons[need],
                           size: 15,
-                          color: f != null && selected.contains(c.id) && !f.has(need)
+                          color:
+                              f != null &&
+                                  selected.contains(c.id) &&
+                                  !f.has(need)
                               ? HubColors.amber
                               : HubColors.muted,
                         ),
@@ -532,11 +581,18 @@ class HubCategoryPicker extends StatelessWidget {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(hubNeedIcons[need], size: 14, color: HubColors.muted),
+                      Icon(
+                        hubNeedIcons[need],
+                        size: 14,
+                        color: HubColors.muted,
+                      ),
                       const SizedBox(width: 3),
                       Text(
                         'needs ${hubNeedLabels[need]!.toLowerCase()}',
-                        style: const TextStyle(fontSize: 12, color: HubColors.muted),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: HubColors.muted,
+                        ),
                       ),
                     ],
                   ),
@@ -556,7 +612,11 @@ class HubCategoryPicker extends StatelessWidget {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(hubNeedIcons[entry.key], color: HubColors.amber, size: 20),
+                      Icon(
+                        hubNeedIcons[entry.key],
+                        color: HubColors.amber,
+                        size: 20,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
@@ -579,7 +639,9 @@ class HubCategoryPicker extends StatelessWidget {
                         onChanged();
                       },
                       icon: const Icon(Icons.check_box_outlined, size: 18),
-                      label: Text('My hub has ${hubNeedLabels[entry.key]!.toLowerCase()}'),
+                      label: Text(
+                        'My hub has ${hubNeedLabels[entry.key]!.toLowerCase()}',
+                      ),
                     ),
                   ),
                 ],

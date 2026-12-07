@@ -433,7 +433,9 @@ class _HubDropOffPassPageState extends State<HubDropOffPassPage> {
                       child: OutlinedButton.icon(
                         onPressed: _cancelling ? null : () => _cancel(r),
                         icon: const Icon(Icons.close),
-                        label: Text(_cancelling ? 'Cancelling…' : 'Cancel donation'),
+                        label: Text(
+                          _cancelling ? 'Cancelling…' : 'Cancel donation',
+                        ),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Theme.of(context).colorScheme.error,
                         ),

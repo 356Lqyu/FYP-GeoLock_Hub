@@ -93,7 +93,12 @@ class RemoveNgoRegistrationNumberContractTests(unittest.TestCase):
             self.assertNotRegex(source, r"(?i)registration\s*/\s*reference\s+number")
         self.assertIn("'ngo_name': ngoName.text.trim()", self.auth_pages)
         self.assertIn("'p_ngo_name': role == 'NGO' ? pending['ngo_name'] : null", self.auth_controller)
-        self.assertIn("'p_ngo_name': widget.role == 'NGO' ? values[2].trim() : null", self.profile_page)
+        # The profile editor now passes the NGO name only for NGO accounts (null otherwise)
+        # to the three-argument update_my_profile; still no registration-number parameter.
+        self.assertIn("_saveProfile(name, phone, isNgo ? ngoName.trim() : null)", self.profile_page)
+        self.assertRegex(self.profile_page,
+                         r"'update_my_profile',\s*params: \{\s*'p_full_name': name\.trim\(\),"
+                         r"\s*'p_phone': [^\n]*\n\s*'p_ngo_name': ngoName,\s*\}")
         self.assertIn("find.textContaining('Registration'), findsNothing", self.widget_test)
 
 

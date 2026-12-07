@@ -23,6 +23,8 @@ void main() {
         SupabaseConfig.projectRef,
       );
     },
-    skip: selected ? false : 'Not a klsel test run (GEOLOCK_SUPABASE_ENV is not klsel).',
+    skip: selected
+        ? false
+        : 'Not a klsel test run (GEOLOCK_SUPABASE_ENV is not klsel).',
   );
 }

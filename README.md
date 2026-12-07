@@ -135,6 +135,8 @@ How the app behaves:
 The planner (port 8787) builds routes with FCFS, Nearest Neighbour and CP-SAT. The validator
 (port 8788) is a separate process that rechecks the CP-SAT proposal from the database before
 the app shows it. Details are in [`backend/routing/README.md`](backend/routing/README.md).
+To set up the planner and validator on a different Windows laptop and phone, follow
+[Running Planner and Validator on Another Windows Laptop](#running-planner-and-validator-on-another-windows-laptop).
 
 ### Household pickup hours
 
@@ -191,6 +193,356 @@ Rules:
 $env:PYTHONDONTWRITEBYTECODE = "1"
 & .\.venv-stage8\Scripts\python.exe -B -m unittest discover -s backend/routing/tests -t . -v
 ```
+
+---
+
+## Running Planner and Validator on Another Windows Laptop
+
+This section is for someone who has never used the project before, for example a fellow
+student or the FYP moderator. It sets up the route **planner** (port 8787) and the independent
+**validator** (port 8788) on your own Windows laptop. It then connects your Android phone so that
+the GeoLock Hub app can generate a route.
+
+You do **not** need access to the Supabase Dashboard. Everything you need comes from this
+README plus a small credential package from the project owner (step 1).
+
+**How the pieces connect**
+```text
+Android phone (GeoLock Hub app, debug build)
+   |  http://127.0.0.1:8787, forwarded to your laptop by "adb reverse" (USB or wireless debugging)
+   v
+Your laptop: planner 127.0.0.1:8787  --calls-->  validator 127.0.0.1:8788
+   |  PostgreSQL over TLS (sslmode=verify-full), Session pooler port 5432
+   v
+Supabase project NEW KLSEL (ppwmdsyoesvhgmqiaoxa)
+```
+Both workers listen only on `127.0.0.1` (your own laptop). The phone reaches the planner only
+through `adb reverse`. The validator is called by the planner, never by the phone.
+
+### 1. What you need from the project owner
+
+| Item | Secret? | Notes |
+| --- | --- | --- |
+| Password of `geolock_graph_login` | **Secret** | Planner, reads the frozen road graph. Typed in hidden prompts, never saved in Git. |
+| Password of `geolock_planner_login` | **Secret** | Planner, routing snapshots and candidates. |
+| Password of `geolock_validator_login` | **Secret** | Validator, rechecks the planner's proposal. |
+| NEW KLSEL publishable key `sb_publishable_…` | Not secret (it is built into the app), but get it from the owner | Used by the app config and by the planner to check NGO sign-ins. **Never** accept a `service_role` or `sb_secret_` key. |
+| Supabase CA certificate | Not secret (public CA certificate) | **Already in the repository** at `backend/routing/certificates/prod-ca-2021.crt` (step 4). Nothing to send. |
+| An NGO test account (email + password) | **Secret** | One account per person. See step 13 for what the account needs. |
+| The repository | No | Clone URL, or a ZIP of the project. |
+| Google Maps Android key (`google.maps.apiKey`) | Restricted key, do not publish | Optional. Only the map tiles need it; route generation works without it. |
+
+These values are already fixed in the code and need nothing from you:
+
+| Value | Where it is set |
+| --- | --- |
+| Project ref `ppwmdsyoesvhgmqiaoxa`, URL `https://ppwmdsyoesvhgmqiaoxa.supabase.co` | `backend/routing/environment.py`, `frontend/geolock_hub_app/klsel-config.example.json` |
+| Session pooler host `aws-1-ap-northeast-1.pooler.supabase.com`, port `5432`, database `postgres` | You type the host once (step 5); port and database are fixed in the scripts |
+| Login user names `geolock_graph_login.ppwmdsyoesvhgmqiaoxa` and so on | `Start-Worker.ps1` builds them; you never type them |
+| Frozen road graph `19c44bd2-8871-4eca-bf6b-4262f1bf766d` | `Save-WorkerConfig.ps1` and `Start-Worker.ps1` (KLSEL) |
+| Ports 8787 (planner) and 8788 (validator) | The worker code |
+
+**Keep private, never commit or screenshot:** the three database passwords, NGO account
+passwords, any `service_role` or `sb_secret_` key, and everything in
+`%LOCALAPPDATA%\GeoLockHubRoutingKLSEL`. That folder holds profiles encrypted for your Windows
+account only; never copy it to another computer. Each laptop runs its own setup.
+
+### 2. Install the software
+
+| Software | Version | Notes |
+| --- | --- | --- |
+| Windows | 10 or 11, 64-bit | PowerShell 5.1 (built in) is enough |
+| Python | **3.12, 64-bit** | From python.org. Keep the "py launcher" option ticked. |
+| PostgreSQL client | **exactly 17.11** | EDB Windows installer for PostgreSQL 17.11. The **Command Line Tools** component is enough; the server is not needed. Install to the default `C:\Program Files\PostgreSQL\17`. The workers load `C:\Program Files\PostgreSQL\17\bin\libpq.dll` and refuse any other version, including a newer 17.x. |
+| Git | any | To clone the repository |
+| Flutter SDK + Android SDK | current stable | `flutter doctor` must show Android toolchain OK. The Android SDK includes Platform-Tools (`adb`). |
+| Internet | | Port 5432 to `*.pooler.supabase.com` must not be blocked. Some campus or office networks block it. |
+
+Check the versions in PowerShell:
+```powershell
+py -3.12 -c "import sys, struct; print(sys.version.split()[0], struct.calcsize('P')*8, 'bit')"   # 3.12.x 64 bit
+& 'C:\Program Files\PostgreSQL\17\bin\psql.exe' --version                                          # psql (PostgreSQL) 17.11
+git --version
+flutter --version
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+& $adb version
+```
+
+If PowerShell refuses to run the project scripts ("running scripts is disabled"), allow them for
+the current window only:
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+### 3. Get the code and create the Python environment
+
+```powershell
+cd $HOME\Downloads
+git clone <repository-url> FYP-GeoLock_Hub        # or unzip the project ZIP here
+cd .\FYP-GeoLock_Hub                                # every command below runs from this folder
+py -3.12 -m venv .venv-stage8
+& .\.venv-stage8\Scripts\python.exe -m pip install -r .\backend\routing\requirements.txt
+& .\.venv-stage8\Scripts\python.exe -c "import ortools, psycopg; print(ortools.__version__, psycopg.__version__)"
+# expected: 9.15.6755 3.3.6
+```
+The folder must be called `.venv-stage8` and sit in the repository root, because
+`Start-Worker.ps1` looks for exactly that path. `requirements.txt` pins exact versions; do not
+upgrade them.
+
+Optional, no credentials needed: run the offline planner and validator tests.
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = "1"
+& .\.venv-stage8\Scripts\python.exe -B -m unittest discover -s backend/routing/tests -t . -v
+```
+
+### 4. The CA certificate (bundled)
+
+The workers use `sslmode=verify-full`. They check that the server certificate is signed by the
+Supabase CA **and** that it belongs to the Session pooler host name. TLS verification can't be
+turned off.
+
+The public CA certificate is part of the repository:
+`backend\routing\certificates\prod-ca-2021.crt`. In step 5, press **Enter** at the CA prompt to
+use it. It is found relative to the script, so it works wherever you cloned the repository.
+
+| Field | Value |
+| --- | --- |
+| Subject and issuer (self-signed root) | `C=US, ST=Delware, L=New Castle, O=Supabase Inc, CN=Supabase Root 2021 CA` (Supabase's own spelling of "Delware") |
+| Valid | 28 Apr 2021 to 26 Apr 2031 |
+| Type | CA:TRUE (critical), key usage Certificate Sign and CRL Sign, RSA 2048-bit |
+| Certificate SHA-256 fingerprint | `80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA` |
+| File SHA-256 (`Get-FileHash`) | `700723581420DD1AC98FD7E9AC529F0EF210EADCAF87FC868A3AD7D114C2F3B7` |
+
+Check your copy (from the repository folder):
+```powershell
+$ca = (Resolve-Path .\backend\routing\certificates\prod-ca-2021.crt).Path
+(Get-FileHash -LiteralPath $ca -Algorithm SHA256).Hash     # 700723581420DD1AC98FD7E9AC529F0EF210EADCAF87FC868A3AD7D114C2F3B7
+$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $ca
+$c.Subject; $c.NotAfter
+```
+If the hash is different, don't use the file: ask the owner.
+
+The file holds only the public certificate, with no key or password. `.gitattributes` keeps its
+bytes exact on every checkout, so the hash stays the same on Windows. To use a different CA file
+instead, type its full path at the prompt.
+
+### 5. Save the worker configuration (once per laptop)
+
+```powershell
+.\backend\routing\windows\Save-WorkerConfig.ps1 -Environment KLSEL
+```
+**Always pass `-Environment KLSEL`.** Without it the scripts use the retired DEV project.
+
+The script asks, in this order:
+
+| Prompt | What to enter |
+| --- | --- |
+| `Paste ONLY the host from NEW (KL/Selangor) Connect > Session pooler` | `aws-1-ap-northeast-1.pooler.supabase.com` (only the host name: no `postgresql://`, user, port or password) |
+| `NEW (KL/Selangor) database CA certificate full path, or Enter for the bundled <path>` | Press **Enter** to use the bundled certificate (step 4), or type the full path of another CA file. The script then prints the path and SHA-256 it will use; compare it with step 4. |
+| `Password set with password geolock_graph_login` | Graph password (hidden) |
+| `Password set with password geolock_planner_login` | Planner password (hidden) |
+| `Password set with password geolock_validator_login` | Validator password (hidden) |
+| The publishable-key prompt | The `sb_publishable_…` key (hidden). Any other format is rejected. |
+
+What it writes, all outside Git in `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL\`:
+- `planner.clixml` and `validator.clixml`: Windows DPAPI-encrypted, readable only by your Windows account on this PC;
+- a password-free `pg_service.conf` with the host, port, user name, `sslmode=verify-full` and the full path of the CA file;
+- a random internal token that the planner uses to call your validator.
+
+It makes no database connection. It refuses to overwrite existing files.
+
+To redo it, for example after moving the repository folder, delete only these three files and run the
+script again. Keep the `state` folder, which holds the graph cache and request journals:
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'GeoLockHubRoutingKLSEL'
+Remove-Item -LiteralPath (Join-Path $dir 'planner.clixml'), (Join-Path $dir 'validator.clixml'), (Join-Path $dir 'pg_service.conf')
+```
+
+**About passwords.** The encrypted profiles keep a copy of the passwords, but the workers don't
+read them from there today. Each worker asks for the passwords it needs, in its own window, every
+time it starts (step 8). The prompts look like `geolock_planner_login password (native console;
+hidden):`.
+
+### 6. Offline preflight (no database connection)
+
+```powershell
+.\backend\routing\windows\Test-LocalRoutingSetup.ps1 -Environment KLSEL
+```
+It checks:
+- Python 3.12, OR-Tools 9.15.6755 and psycopg 3.3.6;
+- the native libpq 17.11 at the exact path;
+- your `pg_service.conf`, and that the CA file exists;
+- two isolated worker start-ups with service disabled, on temporary ports.
+
+Expected: `"status": "PASS"`.
+
+**A PASS does not prove** that the passwords are right, that TLS works with your certificate,
+that your network allows port 5432, or that a route can be generated. Step 7 is the first real
+database check.
+
+### 7. Live read-only connection checks, then the first graph download
+
+```powershell
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -CheckConnection
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner   -CheckConnection
+```
+- **The validator check** asks for the `geolock_validator_login` password.
+- **The planner check** asks for `geolock_planner_login`, then `geolock_graph_login`.
+- **What they do:** each opens real TLS connections with full certificate and host-name verification, and runs read-only catalog checks. They print a JSON report and end with `"status": "PASS"`. They write nothing and start no server.
+
+Then, the first time only on each laptop, download and verify the frozen road graph:
+```powershell
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -WarmGraph -ApprovalRef 'SETUP-<your-name>-<date>'
+```
+This reads the graph `19c44bd2-…` (about 205,000 nodes and 454,000 edges) into
+`%LOCALAPPDATA%\GeoLockHubRoutingKLSEL\state\graphs`. It is read-only, starts no server, and can
+take several minutes. The cache only accepts that exact graph and its recorded digest.
+
+**What `-ApprovalRef` is.** A free-text label of your choice, for example
+`MODERATOR-TEST-2026-12-10`. `-WarmGraph` and `-Activate` refuse to run without one, and the
+worker refuses to serve if it is empty, so that every activation is deliberate and traceable.
+- It is **not** a password and grants nothing.
+- Access is controlled only by the database logins.
+
+### 8. Start the validator and the planner (two PowerShell windows)
+
+Open two PowerShell windows in the repository folder and keep both open. Start the validator
+first:
+```powershell
+# Window 1 - validator (asks for the geolock_validator_login password)
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -Activate -ApprovalRef 'DEMO-<your-name>-<date>'
+```
+```powershell
+# Window 2 - planner (asks for the geolock_planner_login and geolock_graph_login passwords)
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -Activate -ApprovalRef 'DEMO-<your-name>-<date>'
+```
+- **Startup check:** before serving, each worker verifies its database logins. If that fails, it prints `DATABASE_VERIFICATION_FAILED` and does not serve.
+- **Stopping:** press **Ctrl+C** in that worker's window. To restart, run the same command again: validator first, then planner.
+- **One of each:** never start a second planner or validator on the same laptop; the ports are taken.
+
+### 9. Check both workers
+
+In a third PowerShell window:
+```powershell
+Invoke-RestMethod http://127.0.0.1:8788/health      # validator
+Invoke-RestMethod http://127.0.0.1:8787/health      # planner
+```
+Both must show `status : ACTIVE`, `project_ref : ppwmdsyoesvhgmqiaoxa` and
+`database_verified_at_start : True`. ACTIVE means the service is enabled and its logins worked at
+start. It does not mean that any particular route is feasible.
+
+### 10. Configure and install the app
+
+```powershell
+cd .\frontend\geolock_hub_app
+Copy-Item klsel-config.example.json klsel-config.json      # git-ignored
+notepad klsel-config.json
+```
+- Replace `sb_publishable_REPLACE_WITH_NEW_PROJECT_PUBLISHABLE_KEY` with the publishable key.
+- Leave `GEOLOCK_ROUTING_API_URL` as `http://127.0.0.1:8787`. The debug app only accepts a
+  loopback planner address (`127.0.0.1`, `localhost`, `10.0.2.2`). A release build requires
+  HTTPS, so use a **debug** build.
+- Optional, for the map: add `google.maps.apiKey=<key>` to `android\local.properties`. Never commit that file.
+
+```powershell
+flutter pub get
+```
+
+### 11. Connect the phone
+
+**USB (tested setup):**
+1. On the phone, enable Developer options, then **USB debugging**.
+2. Connect a data cable and accept the "Allow USB debugging" prompt.
+3. Run:
+```powershell
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+& $adb devices -l                                   # note the serial, e.g. R58N123ABC
+& $adb -s <serial> reverse tcp:8787 tcp:8787        # phone 127.0.0.1:8787 -> laptop planner
+& $adb -s <serial> reverse --list                   # must list tcp:8787 tcp:8787
+flutter run --debug -d <serial> --dart-define-from-file=klsel-config.json
+```
+
+**Wireless debugging (optional, Android 11+, not tested with this project).** `adb reverse`
+works over adb's wireless connection too. Phone and laptop must be on the same network.
+1. On the phone: Developer options > **Wireless debugging** > **Pair device with pairing code**.
+2. Then run:
+```powershell
+& $adb pair <phone-ip>:<pairing-port>          # enter the 6-digit code shown on the phone
+& $adb connect <phone-ip>:<debug-port>         # the port on the Wireless debugging screen
+& $adb -s <phone-ip>:<debug-port> reverse tcp:8787 tcp:8787
+```
+Repeat `adb connect` and `adb reverse` whenever Wireless debugging restarts; the debug port
+changes.
+
+Run `adb reverse` again after the phone reconnects, restarts or is unplugged. Only port 8787
+needs forwarding.
+
+### 12. Check the connection from the phone
+
+In the app, sign in with your NGO account. Open the routes page, then **Route support** >
+**Check connection**. It must report that the planner is running for project
+`ppwmdsyoesvhgmqiaoxa`. The app refuses a planner that reports a different project.
+
+### 13. Generate a route
+
+The NGO account must:
+- be an active NGO with a **verified operating location**: set it in the app; it is snapped to a road;
+- have **at least one available vehicle** with no route already in progress. In the app, open **NGO vehicles** > **Register vehicle**, turn on **Available for planning**, and make sure the depot shows as verified (**Check depot again** if not).
+- hold **confirmed claims**. Claim 2–4 eligible listings; listings appear only within 20 km by road. Each claim gets a 6-hour lease.
+- work **within pickup hours**: household pickups 09:00–21:00 Malaysia time, community hubs within their own opening hours.
+
+Then:
+1. Press **Generate Route**.
+   - The planner builds a snapshot, a road-distance matrix and three candidate routes (FCFS, Nearest Neighbour, CP-SAT).
+   - The validator independently checks the CP-SAT proposal.
+   - The app shows the proposal and the method comparison.
+   - This writes planning records only. Nothing is authorised or dispatched.
+2. Open the proposal to see the ordered stops, the map and the planned times.
+3. **Start Route** writes live data: it authorises and dispatches the route in the database.
+   Use it only when you really mean to run the route.
+
+### 14. Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `py -3.12` not found / preflight fails `dependency_versions` | Install Python 3.12 64-bit, recreate `.venv-stage8`, reinstall `requirements.txt` |
+| `Stage 8 Python environment not found.` | The venv is missing or not named `.venv-stage8` in the repository root (step 3) |
+| Preflight fails `native_libpq_no_connection` | PostgreSQL client missing, not exactly 17.11, or not in `C:\Program Files\PostgreSQL\17` |
+| `Run Save-WorkerConfig.ps1 -Environment KLSEL first.` | No profile for this Windows user. Do step 5 (logged in as the same Windows user). |
+| `Encrypted profiles already exist…` / `pg_service.conf already exists…` | Setup already done. To redo it, delete the three files listed in step 5. |
+| `Invalid Supabase session-pooler host.` | Enter only `aws-1-ap-northeast-1.pooler.supabase.com` |
+| `CA certificate file not found.` / `APPROVED_CA_MISSING` | The CA path saved in step 5 no longer exists. This happens if you moved, renamed or deleted the repository folder, since the bundled certificate's full path is saved. Redo step 5 from the new location. |
+| TLS errors such as `certificate verify failed` or `does not match host name` | Wrong CA file (compare the fingerprint, step 4) or wrong host. Never switch off verification. |
+| Connection timeout at step 7 | Port 5432 is blocked on your network; try another network |
+| `password authentication failed` / `DATABASE_VERIFICATION_FAILED` | Wrong password for that login, or the owner changed it. The output never prints the password. |
+| `Activation requires an explicit approved change reference.` | Add `-ApprovalRef '<label>'` |
+| Planner reports `ENVIRONMENT_GRAPH_ID_MISMATCH` or a cache error | You used a different environment or `-GraphId`. Always use `-Environment KLSEL` without `-GraphId`. |
+| `/health` does not answer | The worker is not running or stopped; check its window |
+| Port already in use | A worker is already running. Use it; don't start another. |
+| App: "could not connect to the planner" | `adb reverse` is missing (step 11), or the planner window was closed |
+| App: planner belongs to another project | A worker was started without `-Environment KLSEL`, or the app runs without `klsel-config.json` |
+| "Planning is busy. Retry the same request." (HTTP 429) | The planner handles one request at a time. Wait, then use Route support > Check request status. |
+| "No feasible pickup route" / Generate Route unavailable | No confirmed claim, outside pickup hours, lease too short, or no free vehicle. This is correct behaviour. |
+| "Saved route request expired" | More than 5 minutes passed; generate again |
+
+### 15. Several laptops, phones and NGO accounts
+
+What the code supports:
+- **Each laptop is independent.** It has its own encrypted profile, request journal, graph cache and its own planner and validator on `127.0.0.1`. Nothing is shared between laptops except the database.
+- **Each phone talks to one laptop's planner**, through that laptop's `adb reverse`. One laptop can serve several phones one after another.
+- **Each planner handles one request at a time.** Overlapping requests from two phones get "Planning is busy" (HTTP 429).
+- **NGO isolation is in the database.** Every NGO signs in with its own account. The planner checks the NGO's sign-in token, and the database decides what each NGO may see and authorise. Start Route rechecks leases, time windows, capacity and the vehicle's state in one transaction, so a stale or conflicting proposal is rejected rather than dispatched.
+
+Limits:
+- **Shared logins.** All laptops use the same three database logins. Each login allows at most **5** simultaneous connections in total. Connections are opened per call and closed again, so a few laptops are fine, but many simultaneous requests can hit that limit.
+- **No per-person logins.** The workers accept only these three login names; they are fixed in the code. Giving each person a separate, revocable login would need both a code change and new database roles. Changing a password locks out everyone who uses it until they receive the new one.
+- **Not tested together.** Running several laptops at the same time against the live project has not been tested. Use one NGO account per person and one route generation at a time per NGO.
+
+### 16. When you are done
+
+- **Stop both workers:** press Ctrl+C in each window.
+- **Remove your saved setup:** delete `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL`. This also removes the graph cache.
+- **Tell the owner you've finished,** so they can change the worker passwords if needed.
 
 ---
 
