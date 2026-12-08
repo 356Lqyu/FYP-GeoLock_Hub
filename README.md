@@ -38,8 +38,6 @@ experiments/                 E1–E4 (frozen evidence: code, inputs, raw results
 benchmark dataset/           frozen benchmark dataset and generator (input to E1–E4)
 baseline implementation/     the seven baselines used by E1–E4
 public dataset/              public inputs (NGO list, district population)
-docs/                        only research-preservation files whose paths are fixed by experiment code
-e2_sync.zip                  E2 package (kept unchanged)
 ```
 
 Current live environment: Supabase project **NEW KLSEL** (`ppwmdsyoesvhgmqiaoxa`), road-network
@@ -612,8 +610,8 @@ step-by-step commands.
 | E4 | OR-Tools CP-SAT routing vs Nearest-Next / FCFS | official result: run `ac0a37ac5be0479da31a52f8b4012294`; `.venv-e4` (Python 3.13.9); `& .\.venv-e4\Scripts\python.exe -B experiments/e4/run_e4.py --verify-active` |
 
 The experiment folders are frozen evidence. Do not edit their code, inputs, results, manifests
-or `published_provenance/`. `docs/` keeps the few research-preservation files that experiment
-code reads by fixed path; see [`docs/README.md`](docs/README.md).
+or `published_provenance/`. The historical research-preservation files that used to be in `docs/`
+are no longer in the working tree; see the 2026-12-09 maintenance note in section 9.
 
 ---
 
@@ -677,4 +675,21 @@ catalog queries only.
   The DEV connection profile and the stage 8 test fixtures used by `backend/routing/tests`
   were relocated byte-for-byte to `backend/routing/tests/fixtures/stage8_dev/`. The pre-cleanup
   state is tagged `pre-cleanup-20261129`.
+- **2026-12-09: root `docs/` removed.** Its 10 files were historical research-preservation
+  material: the Phase A routing evidence (`research-preservation/phase-a-routing.zip`,
+  `PHASE_A_ROUTING.md`, `stage8/phase-b-phase-a-preservation.json`), the historical E4 run
+  `7f5ddab6c0f94b20adffc878d3a97217` (`research-preservation/e4/`), the Stage B reports
+  (`stage8/2026-10-24-phase-b-offline-routing.md`, `stage8/stage-b3/REPORT.md`), one historical SQL
+  proposal (`stage8/stage-b2/forward-migrations/`) and `historical-planning-recovery.md`.
+  They are kept in Git history and in an external archive with SHA-256 manifests; restore any of
+  them with `git show b759e646:docs/<path>`. No application, worker, database, E1–E4 run or
+  verification command uses them. Two historical research checks read them and now stop with a
+  missing-file error unless `docs/` is restored from `b759e646` in a separate checkout:
+  `check_phase_a()` in `experiments/routing_research/algorithms/benchmark.py` (it already reported
+  `PHASE_A_CHANGED` before the removal) and the E4 snapshot guard test in
+  `experiments/routing_research/algorithms/tests/test_reproducibility.py`.
+  `backend/routing/tests/fixtures/stage8_dev/docs/` is a separate test fixture and is unchanged.
+- **2026-12-09: `e2_sync.zip` removed.** It held a superseded development-stage E2 run
+  (10 Nov 2026, local PostgreSQL 16.15). Nothing used it; the official E2 result is run
+  `0a6773e88bcc4fefa2b5dfdbd2c1b7b7` in `experiments/e2/`. The ZIP remains in Git history (`b759e646`).
 - The historical DEV environment (`-Environment DEV`) is kept in the worker code but is not used.
