@@ -113,8 +113,9 @@ Requirements:
    flutter pub get
    $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
    & $adb devices -l
-   & $adb -s <device-id> reverse tcp:8787 tcp:8787     # planner on the laptop
-   flutter run --debug -d <device-id> --dart-define-from-file=klsel-config.json
+   $device = 'REPLACE_WITH_DEVICE_ID'                   # the id shown by 'adb devices -l'
+   & $adb -s $device reverse tcp:8787 tcp:8787         # planner on the laptop
+   flutter run --debug -d $device --dart-define-from-file=klsel-config.json
    ```
 3. Run the tests:
    ```powershell
@@ -140,6 +141,11 @@ To set up the planner and validator on a different Windows laptop and phone, fol
 
 ### Household pickup hours
 
+Which routing policy is active depends on the database. `GeoLock_Hub_Complete_Setup.sql`
+installs v3 as the active policy (household pickups 09:00–18:00 MYT). v4 becomes active only
+after the household pickup migration below has been applied. The app shows the household hours
+of the active policy next to claimed household pickups on the routes page.
+
 Routing policy v4 allows Direct Household Pickup from **09:00 to 21:00 MYT**.
 The full 10-minute service must fit, so 20:50 is the latest possible service
 start. Travel, donor availability, listing expiry or the lease can require an
@@ -157,7 +163,7 @@ settings and keep support for both rules so v4 snapshots remain readable.
 
 **Setup, once per laptop:**
 ```powershell
-Set-Location <path-to-your-clone>      # the folder that contains this README
+Set-Location 'C:\path\to\FYP-GeoLock_Hub'   # replace with the folder that contains this README
 py -3.12 -m venv .venv-stage8            # skip if it already exists
 & .\.venv-stage8\Scripts\python.exe -m pip install -r .\backend\routing\requirements.txt
 .\backend\routing\windows\Save-WorkerConfig.ps1 -Environment KLSEL
@@ -197,6 +203,20 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 ---
 
 ## Running Planner and Validator on Another Windows Laptop
+
+> **Verification status (8 Dec 2026).**
+> - **Verified on Windows:**
+>   - the offline preflight;
+>   - the PowerShell syntax checks;
+>   - the routing, contract and Flutter test suites;
+>   - the bundled CA certificate;
+>   - live **read-only** `-CheckConnection` checks for all three database logins (TLS 1.3, `verify-full`).
+> - **Not yet tested end to end:**
+>   - a fresh laptop following this guide from scratch;
+>   - starting both workers with `-Activate`;
+>   - an Android phone connecting through `adb reverse` and generating a route;
+>   - wireless debugging;
+>   - two laptops at the same time.
 
 This section is for someone who has never used the project before, for example a fellow
 student or the FYP moderator. It sets up the route **planner** (port 8787) and the independent
@@ -278,7 +298,8 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 ```powershell
 cd $HOME\Downloads
-git clone <repository-url> FYP-GeoLock_Hub        # or unzip the project ZIP here
+$repoUrl = 'https://github.com/356Lqyu/FYP-GeoLock_Hub.git'   # or the URL the owner gives you
+git clone $repoUrl FYP-GeoLock_Hub                           # or unzip the project ZIP here instead
 cd .\FYP-GeoLock_Hub                                # every command below runs from this folder
 py -3.12 -m venv .venv-stage8
 & .\.venv-stage8\Scripts\python.exe -m pip install -r .\backend\routing\requirements.txt
@@ -456,10 +477,11 @@ flutter pub get
 3. Run:
 ```powershell
 $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
-& $adb devices -l                                   # note the serial, e.g. R58N123ABC
-& $adb -s <serial> reverse tcp:8787 tcp:8787        # phone 127.0.0.1:8787 -> laptop planner
-& $adb -s <serial> reverse --list                   # must list tcp:8787 tcp:8787
-flutter run --debug -d <serial> --dart-define-from-file=klsel-config.json
+& $adb devices -l                                   # shows the serial, e.g. R58N123ABC
+$serial = 'REPLACE_WITH_SERIAL'                     # paste your phone's serial between the quotes
+& $adb -s $serial reverse tcp:8787 tcp:8787         # phone 127.0.0.1:8787 -> laptop planner
+& $adb -s $serial reverse --list                    # must list tcp:8787 tcp:8787
+flutter run --debug -d $serial --dart-define-from-file=klsel-config.json
 ```
 
 **Wireless debugging (optional, Android 11+, not tested with this project).** `adb reverse`
@@ -467,9 +489,11 @@ works over adb's wireless connection too. Phone and laptop must be on the same n
 1. On the phone: Developer options > **Wireless debugging** > **Pair device with pairing code**.
 2. Then run:
 ```powershell
-& $adb pair <phone-ip>:<pairing-port>          # enter the 6-digit code shown on the phone
-& $adb connect <phone-ip>:<debug-port>         # the port on the Wireless debugging screen
-& $adb -s <phone-ip>:<debug-port> reverse tcp:8787 tcp:8787
+$pairAddress  = '192.168.1.23:37011'   # replace: IP and port shown under "Pair device with pairing code"
+$debugAddress = '192.168.1.23:41235'   # replace: IP and port shown on the Wireless debugging screen
+& $adb pair $pairAddress                # enter the 6-digit code shown on the phone
+& $adb connect $debugAddress
+& $adb -s $debugAddress reverse tcp:8787 tcp:8787
 ```
 Repeat `adb connect` and `adb reverse` whenever Wireless debugging restarts; the debug port
 changes.
@@ -489,7 +513,9 @@ The NGO account must:
 - be an active NGO with a **verified operating location**: set it in the app; it is snapped to a road;
 - have **at least one available vehicle** with no route already in progress. In the app, open **NGO vehicles** > **Register vehicle**, turn on **Available for planning**, and make sure the depot shows as verified (**Check depot again** if not).
 - hold **confirmed claims**. Claim 2–4 eligible listings; listings appear only within 20 km by road. Each claim gets a 6-hour lease.
-- work **within pickup hours**: household pickups 09:00–21:00 Malaysia time, community hubs within their own opening hours.
+- work **within pickup hours**. Household pickup hours depend on the active routing policy: 09:00–21:00
+  Malaysia time under v4, 09:00–18:00 under v3 (see section 4). The routes page shows the hours that
+  apply. Community hubs use their own opening hours.
 
 Then:
 1. Press **Generate Route**.
