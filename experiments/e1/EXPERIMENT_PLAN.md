@@ -32,8 +32,8 @@ full the hub is + 0.25 × capacity pressure + 0.10 × handling penalty. Ties go 
   signed rank test with a 10,000 resample bootstrap interval (NDCG@3).
 
 ## Check before the experiment
-The benchmark's 8 fixed weight cases go through the app's collection rule (missing or 0 kg is invalid, under 10 kg
-goes to a community hub, 10 kg or more is a direct pickup).
+The benchmark's 8 fixed weight cases are checked against the collection rule as re-implemented in `e1_compare.py`
+(missing, zero or negative weight is invalid, under 10 kg goes to a community hub, 10 kg or more is a direct pickup).
 
 ## Steps
 1. Run both baselines on the 349 test donations.

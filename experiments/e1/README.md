@@ -11,7 +11,7 @@
 
 ## How to run
 
-From the repository root (`D:\fyp-combine\FYP-GeoLock_Hub`), in this order:
+From the repository root, in this order:
 
 1. Baseline 1, Nearest-Hub:
    ```powershell
