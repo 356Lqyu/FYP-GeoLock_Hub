@@ -34,6 +34,7 @@ Rerunning gives exactly the same numbers, apart from planning times.
 | `experiment_result/e3_fig2_ngo_km_per_scenario.png` | NGO road distance in every scenario |
 | `experiment_result/e3_fig3_saving_by_batch_size.png` | NGO driving by number of donations in the batch |
 
-If the benchmark files were downloaded as a ZIP, their line endings may have been changed from CRLF to LF. The
-runners then stop with "Input hash differs from generation manifest". The data itself is unchanged, so use the git
-copy of the repository, or convert the CSV files in `benchmark dataset/dataset` back to CRLF line endings.
+The manifest hashes match the benchmark files with CRLF line endings, as a Windows clone with `core.autocrlf=true`
+checks them out. Git stores them with LF, so a ZIP download or a checkout without that setting makes the runners stop
+with "Input hash differs from generation manifest". The data itself is unchanged: use such a Windows clone, or convert
+the CSV files in `benchmark dataset/dataset` to CRLF line endings.

@@ -22,7 +22,7 @@ Planning time per snapshot:
 | Nearest-Next | 1.75 ms | 5.0 ms |
 | FCFS | 1.6 ms | 5.5 ms |
 
-Planning times vary slightly between runs. Task counts, coverage, distances and every route plan do not: earlier runs produced identical route plans and are kept only in Git history.
+Planning times are wall-clock measurements and vary between runs, so the table above stays the official timing. The verification rerun `e4e2eac044204967804b4658d316f754` (9 Dec 2026, same Windows environment) recorded medians of 53.3 ms (CP-SAT), 1.6 ms (Nearest-Next) and 1.6 ms (FCFS). Its task counts, coverage, distances, statistics and every route plan were identical to the official run. An earlier run with identical route plans is kept in `results/4b03c152c6224c9fa5f3321fc8d31d78/`; older runs are in Git history.
 
 ## How to run
 
@@ -36,7 +36,7 @@ $e4Python = '.\.venv-e4\Scripts\python.exe'
 & $e4Python -m pip check
 ~~~
 
-Check that the version command reports `Python 3.13.9`. Keep the shared [routing package](../../backend/routing/) and the [frozen dataset](../../benchmark%20dataset/dataset/) in the checkout.
+Check that the version command reports `Python 3.13.9`. Keep the shared [routing package](../../backend/routing/), the [routing research package](../routing_research/) and the [frozen dataset](../../benchmark%20dataset/dataset/) in the checkout. E4 imports `experiments/routing_research/benchmark_v32` and `algorithms/benchmark.py`, and its source fingerprints include eight files from that folder.
 
 **2. Check the setup offline.** In a new shell, set `$e4Python` again using the line above.
 
@@ -47,7 +47,7 @@ Check that the version command reports `Python 3.13.9`. Keep the shared [routing
 
 Preflight should report 100 snapshots, 500 admitted tasks, and 50 snapshots each for one-vehicle and two-vehicle fleets. The tests cover admission, matched comparisons, and safe publication.
 
-**3. Run the full experiment.** This command replaces the managed active results only after successful validation. It automatically runs Nearest-Next, FCFS, and CP-SAT, validates their routes, and generates the comparison. All outputs share one run ID.
+**3. Run the full experiment.** This command replaces the managed active results only after successful validation. In this repository those are the official results, so to check reproducibility without replacing them, run it in a separate copy of the repository and compare the outputs. It automatically runs Nearest-Next, FCFS, and CP-SAT, validates their routes, and generates the comparison. All outputs share one run ID.
 
 ~~~powershell
 & $e4Python -B experiments/e4/run_e4.py

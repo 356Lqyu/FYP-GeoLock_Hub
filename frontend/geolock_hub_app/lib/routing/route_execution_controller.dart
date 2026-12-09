@@ -492,22 +492,23 @@ class RouteExecutionController {
   /// Phase 2: remove one infeasible, never-started stop through the protected
   /// backend operation. Nothing is dispatched here: the next pickup starts
   /// only on an explicit Continue, after the backend revalidates the route.
-  Future<void> detachStop(String route, String task) =>
-      _exclusive(route, (owner) async {
-        var record = await _load(owner, route);
-        if (held(record)) {
-          throw StateError('Reconcile the uncertain pickup before continuing.');
-        }
-        final receipt = await repository.detachStop(route, task);
-        record = record.isEmpty ? _base(owner, route) : record;
-        await _save({
-          ...record,
-          'status': 'paused',
-          'message': receipt['remaining_feasible'] == true
-              ? 'Pickup removed from the route; its claim is still active. Continue the route when ready.'
-              : 'Pickup removed. Another pickup still cannot be collected in time; review the route before continuing.',
-        });
-      });
+  Future<void> detachStop(String route, String task) => _exclusive(route, (
+    owner,
+  ) async {
+    var record = await _load(owner, route);
+    if (held(record)) {
+      throw StateError('Reconcile the uncertain pickup before continuing.');
+    }
+    final receipt = await repository.detachStop(route, task);
+    record = record.isEmpty ? _base(owner, route) : record;
+    await _save({
+      ...record,
+      'status': 'paused',
+      'message': receipt['remaining_feasible'] == true
+          ? 'Pickup removed from the route; its claim is still active. Continue the route when ready.'
+          : 'Pickup removed. Another pickup still cannot be collected in time; review the route before continuing.',
+    });
+  });
 
   /// Defer a never-started pickup only after the protected route read grants it.
   /// The durable request ID doubles as the attempt ID; uncertain writes are

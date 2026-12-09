@@ -209,8 +209,8 @@ The Python importer and SQL Editor steps a and d above are for DEV only: the imp
 any connection string that is not DEV `rcgyuwiidqvrgbxswhqj`, and `free_previous_snapshot.sql`
 and `output/activate_snapshot.sql` are not in this repository. On a new project:
 
-1. **Database.** Run `supabase/GeoLock_Hub_Complete_Setup.sql` once in the SQL Editor (root
-   `README.md`, section 2). It installs PostGIS and pgRouting in schema `extensions`, the three
+1. **Database.** Run `supabase/GeoLock_Hub_Complete_Setup.sql` once in the SQL Editor
+   ([`supabase/README.md`](../README.md), section 1). It installs PostGIS and pgRouting in schema `extensions`, the three
    road tables, the road-node resolver `geolock_resolve_road_node` (snap limit fixed at 500 m)
    and the routing freeze triggers. Do not run the files in `supabase/migrations/`; they are
    change history only, and no separate preflight is needed.

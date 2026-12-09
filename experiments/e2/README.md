@@ -98,7 +98,7 @@ Add one line using your own values in the following format. Place it above any m
 
 Look for `Verified E2 target`, `Reset inventory`, and `Read-only preflight passed`. Compare the project reference to the disposable project in the dashboard. Require `marker_verified: true`, `tls: verify-full`, and an approved inventory with zero external dependencies. If preflight fails, check the Session Pooler hostname and port, CA path, password-file entry, and marker. Clear any target overrides reported by the runner, including a set `PGPASSWORD`. Stop if identity or inventory differs from what you expect.
 
-**7. Verify the setup with a smoke test.** For the approval-gated rerun, stop after read-only preflight and use the approved smoke-test procedure below. The existing `-Method` options execute all cases for the selected method.
+**7. Decide whether to smoke-test first.** No smoke-test command is implemented. `run.ps1 -PreflightOnly` is read-only, and every `-Method` option runs all cases for the selected method. For an approval-gated rerun, stop after the read-only preflight; the proposed manual smoke-test checklist is in [Hosted SQL and fixture verification](#hosted-sql-and-fixture-verification).
 
 **8. Run all three methods.** This rebuilds the selected experiment objects three times. Proceed after reviewing and approving the preflight and smoke-test results for the isolated project.
 
@@ -115,7 +115,7 @@ Use the hosted marker SQL printed by registration. The files `00_local_auth_comp
 
 The guarded runner applies `04_reset_e2_objects.sql`, `01_geolock_v3_schema.sql`, `02_app_claim_layer.sql`, and `03_non_atomic_baseline.sql`, in that order. It then loads available directed road distances into `e2_bench.road_km` using COPY. The reset uses both the verified target marker and the frozen account list. Use the committed `02_app_claim_layer.sql`. Its builder and captured exports are historical provenance. The routing and resolution schemas in that SQL contain fixture stubs. Operational schemas, workers, migrations and datasets belong outside this project.
 
-For Stage C, prepare and review a smoke-only driver that uses the existing hosted identity check, run lock, guarded reset, fixture builders and method calls. Start with read-only preflight. After the guarded build, verify the relation and function inventory, claim and lease constraints, trigger and index definitions, routine bodies and owner, and effective grants. Check `authenticated` access to claim RPCs, `service_role` access to recovery, baseline schema usage and execution grants, and fixture table and Auth access. Verify fixture identities, the loaded road matrix, and the frozen input hashes. Run a two-request case per method, an expired and an active lease case per protected method, and a proposed-method replay, stale-holder and eligibility check. Compare responses with stored ownership and leases. Use unique disposable fixture instances and keep the smoke evidence outside the full-run output. Probe the 12-session limit before the complete experiment. Report the checks and stop for full-run approval.
+Proposed procedure, not implemented as a command: for Stage C, prepare and review a smoke-only driver that uses the existing hosted identity check, run lock, guarded reset, fixture builders and method calls. Start with read-only preflight. After the guarded build, verify the relation and function inventory, claim and lease constraints, trigger and index definitions, routine bodies and owner, and effective grants. Check `authenticated` access to claim RPCs, `service_role` access to recovery, baseline schema usage and execution grants, and fixture table and Auth access. Verify fixture identities, the loaded road matrix, and the frozen input hashes. Run a two-request case per method, an expired and an active lease case per protected method, and a proposed-method replay, stale-holder and eligibility check. Compare responses with stored ownership and leases. Use unique disposable fixture instances and keep the smoke evidence outside the full-run output. Probe the 12-session limit before the complete experiment. Report the checks and stop for full-run approval.
 
 ## Local PostgreSQL on Windows
 
@@ -253,7 +253,7 @@ If the runner reports a missing or invalid config, follow the [Supabase enrollme
 
 ## Result files
 
-Open `comparison/summary.md` inside the result directory printed after the full run. Hosted runs write review candidates. The local full-run publication workflow uses `latest/`. The root manifest records the mode and a new run ID, which also appears in each method manifest.
+Open `comparison/summary.md` inside the result directory printed after the full run. Hosted runs write review candidates to `results/candidate-<run-id>/`; these folders are git-ignored and stay on the machine that ran them. The local full-run publication workflow uses `latest/`. The root manifest records the mode and a new run ID, which also appears in each method manifest.
 
 | File | What it tells you |
 | --- | --- |
@@ -265,7 +265,7 @@ Open `comparison/summary.md` inside the result directory printed after the full 
 
 Start with duplicate ownership and expired-lease recovery. A conflict is the expected answer for a losing request. Figure 2 shows the median of trial medians. Pooled P95 answers a separate question about the slower end of all recorded requests.
 
-The original hosted evidence in `latest/` is run `0a6773e88bcc4fefa2b5dfdbd2c1b7b7`. Record the run ID from the manifest whenever citing results in the report or viva.
+The official published evidence in `latest/` is hosted run `0a6773e88bcc4fefa2b5dfdbd2c1b7b7` (16 Nov 2026, PostgreSQL 17.11). It was published before hosted runs were switched to candidate folders (commit `adda27fb`). Later hosted runs are verification reruns, not replacements: for example `46ffb5a4ecc64a8f8b8346fe96fbb05b` (9 Dec 2026, PostgreSQL 17.12) reproduced the ownership, recovery, replay and geofence outcomes, while its response times differ. The report uses the official run. Record the run ID from the manifest whenever citing results in the report or viva.
 
 The local runner writes to a fixed staging directory and validates the evidence before publication. If execution or validation fails, the previous result remains active. During replacement, `latest/` may be briefly absent while the previous result is held in `.latest.previous/`. If interrupted in that window, run the following offline command from the repository root. It restores the previous result if necessary and clears pending output. Copy any partial diagnostics you want to inspect before recovery. The next local full run also performs this recovery automatically. Review a recovery error before proceeding.
 
@@ -277,7 +277,7 @@ Each output slot uses one pending directory and one temporary backup. Keep any p
 
 ## Find and verify the results
 
-**1. Check the evidence for the latest run.** The verifier checks the complete output inventory, run ID, and frozen input hashes offline. The next commands show the root manifest and open the comparison summary. The runner checks the three method manifests, recorded source hashes, and workload coverage before publication.
+**1. Check the evidence for a run.** The verifier checks the complete output inventory, run ID, and frozen input hashes offline. The next commands show the root manifest and open the comparison summary. The runner checks the three method manifests, recorded source hashes, and workload coverage before publication.
 
 For a hosted candidate, verify the run ID printed at completion and open its comparison for review:
 

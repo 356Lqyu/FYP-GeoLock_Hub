@@ -1,16 +1,22 @@
 -- =====================================================================================
 -- GeoLock Hub - complete database setup (current NEW KLSEL backend)
--- Source of truth: NEW KLSEL Supabase project ppwmdsyoesvhgmqiaoxa, inspected READ-ONLY on 2026-11-29.
--- Generated from a local reconstruction whose catalog fingerprint equals NEW KLSEL for every
--- application object (functions, tables, columns, constraints, indexes, triggers, RLS policies,
--- views, sequences, roles, grants), except the documented items in section 0.
+-- Source of truth: NEW KLSEL Supabase project ppwmdsyoesvhgmqiaoxa, inspected READ-ONLY.
+--   * Sections 1-3b: generated 2026-11-29 from a local reconstruction whose catalog fingerprint
+--     equalled NEW KLSEL at that date.
+--   * Section 3c and the in-place updates of eight functions in section 3: final definitions of
+--     the 12 later forward migrations (20261130100000 .. 20261203100000), copied READ-ONLY from
+--     the NEW KLSEL catalog on 2026-12-10.
+--   Catalog comparison on 2026-12-10: every application object matches NEW KLSEL except the
+--   documented items in section 0.
 --
 -- Contains: schemas, roles (no passwords), extensions, tables, constraints, indexes, sequences,
--- views, 259 functions/RPCs (incl. routing policy v3 pickup-time rules and the policy guard),
+-- views, 284 functions/RPCs (incl. routing pickup-time rules v3/v4 and the policy guard),
 -- triggers, RLS policies, grants, storage bucket + storage policies, pg_cron jobs and seed
--- configuration (coordination config, 7 donation categories, routing policies v1/v2/v3).
--- Does NOT contain: any user, donation, claim, route or audit row; passwords, keys or tokens;
--- the road-network dataset (205,524 nodes / 454,178 edges - see supabase/road_network/).
+-- configuration (coordination config, 7 donation categories, resolution and handover switches,
+-- routing policies v1/v2/v3/v4 with v4 = household pickups 09:00-21:00 MYT active).
+-- Does NOT contain: any user, donation, claim, route, acknowledgement or audit row; passwords,
+-- keys or tokens; the road-network dataset (205,524 nodes / 454,178 edges - see
+-- supabase/road_network/).
 --
 -- HOW TO USE (fresh Supabase project, PostgreSQL 17):
 --   1. SQL Editor (role postgres): run this whole file once. It is one transaction and refuses
@@ -20,10 +26,13 @@
 --   4. Bind claim eligibility to the frozen graph (section 9, template at the end of this file).
 --   5. Configure Auth redirect URLs, then build the Flutter app and start the routing workers
 --      (root README.md).
+--   Do NOT also replay supabase/migrations/: everything up to 20261203100000 is already here.
 --
 -- 0. KNOWN DIFFERENCES FROM NEW KLSEL (intentional, environment-specific)
 --   * routing_private.claim_eligibility_search_radius is installed UNBOUND (fails closed) because
 --     it pins a frozen graph id/digest that only exists after step 3 (template in section 9).
+--   * handover_private.config.activated_at is set to the time THIS file runs (NEW KLSEL:
+--     2026-12-01 19:38:11 UTC, the moment migration 20261202110000 enabled acknowledgements).
 --   * Platform-owned objects (auth, storage tables, realtime, vault, cron internals) are provided
 --     by Supabase and are not created here.
 -- =====================================================================================
@@ -1456,6 +1465,11 @@ begin
   elsif not public.geolock_lock_listing_donations(p_listing,
     array[case when v_l.source_type='DIRECT_DONATION' then 'AVAILABLE' else 'BATCHED' end])
     then v_reason:='DONATION_SET_NOT_READY';
+  -- Early feasibility only (not a route guarantee): a permitted pickup must fit before
+  -- the lease this claim would receive expires. Checked after every lock is held and
+  -- before any claim, lease, task or donation write.
+  elsif not coalesce((routing_private.claim_pickup_window(p_listing,clock_timestamp())->>'feasible')::boolean,false)
+    then v_reason:='PICKUP_WINDOW_UNAVAILABLE';
   else
     select claim_lease_minutes into v_mins from public.coordination_config where singleton;
     if v_mins is null then raise exception 'CLAIM_LEASE_NOT_CONFIGURED'; end if;
@@ -1472,7 +1486,7 @@ begin
     v_success:=true;
   end if;
   v_outcome:=case when v_success then 'SUCCESS'
-    when v_reason in ('OUTSIDE_GEOFENCE','ROUTE_UNAVAILABLE') then 'INELIGIBLE' else 'CONFLICT' end;
+    when v_reason in ('OUTSIDE_GEOFENCE','ROUTE_UNAVAILABLE','PICKUP_WINDOW_UNAVAILABLE') then 'INELIGIBLE' else 'CONFLICT' end;
   update public.claim_requests set outcome=v_outcome,result_claim_id=v_claim,
     reason_code=v_reason,completed_at=clock_timestamp() where request_id=p_request;
   insert into public.audit_events(actor_user_id,actor_role,entity_type,entity_id,event_type,
@@ -4701,6 +4715,7 @@ BEGIN
  'can_request_review',routing_private.coord_can_review(p_claim),
  'can_accept_review',rc.resolved_at IS NULL AND rc.review_requested_by IS NOT NULL AND rc.review_requested_by<>auth.uid(),
  'review_waiting',rc.review_requested_by=auth.uid(),
+ 'origin',rc.origin,'report_reason',rc.report_reason,'reported_at',rc.reported_at,
  'statements',(SELECT coalesce(jsonb_agg(jsonb_build_object('round',e.evidence_round,'participant',CASE WHEN e.actor_user_id=c.ngo_user_id THEN 'NGO' ELSE 'Source' END,'handover_confirmed',e.handover_confirmed,'submitted_at',e.submitted_at) ORDER BY e.evidence_round,e.submitted_at),'[]') FROM public.claim_reconciliation_evidence e JOIN public.donation_claims c ON c.claim_id=p_claim WHERE e.case_id=rc.case_id));
 END $$;
 
@@ -5396,9 +5411,9 @@ begin
     select 'CLOSED:' || c.claim_id,
       case when c.claim_status = 'COMPLETED' then 'BATCH_COLLECTED' else 'CLAIM_ENDED' end,
       c.closed_at,
-      case when c.claim_status = 'COMPLETED' then 'Batch collected' else 'Claim ended' end,
+      case when c.claim_status = 'COMPLETED' then 'NGO reported batch collected' else 'Claim ended' end,
       case when c.claim_status = 'COMPLETED'
-        then format('%s collected the %s batch', c.ngo, coalesce(c.category_name, ''))
+        then format('%s reported collecting the %s batch', c.ngo, coalesce(c.category_name, ''))
         else format('%s''s claim %s; the batch is open to NGOs again', c.ngo,
           lower(c.claim_status)) end,
       null, c.batch_id, false
@@ -5411,6 +5426,31 @@ begin
       format('Confirm whether %s collected the %s batch', c.ngo, coalesce(c.category_name, '')),
       null, c.batch_id, rc.case_status = 'OPEN'
     from public.claim_reconciliation_cases rc join claims c using (claim_id)
+    union all
+    select 'ACK_REQUEST:' || k.claim_id, 'HANDOVER_CONFIRMATION_REQUESTED', k.completed_at,
+      'Confirm batch handover',
+      format('%s reported collecting %s. Please confirm by %s.', k.ngo_name, k.reference,
+        handover_private.myt(k.deadline)),
+      null, k.batch_id, k.status = 'AWAITING_CONFIRMATION'
+    from handover_private.subjects() k
+    where k.counterpart_role = 'HUB_ADMIN' and k.hub_id = p_hub
+      and k.status in ('AWAITING_CONFIRMATION','CONFIRMED','DISPUTED','UNACKNOWLEDGED')
+    union all
+    select 'ACK_RESPONSE:' || k.claim_id, 'HANDOVER_DISPUTE_RESPONSE', k.ngo_responded_at,
+      'NGO responded to your dispute',
+      case when k.ngo_collected
+        then format('%s states it collected %s. Both statements stay on record.', k.ngo_name, k.reference)
+        else format('%s confirmed it did not collect %s.', k.ngo_name, k.reference) end,
+      null, k.batch_id, false
+    from handover_private.subjects() k
+    where k.counterpart_role = 'HUB_ADMIN' and k.hub_id = p_hub and k.ngo_responded_at is not null
+    union all
+    select 'ACK_UNACKNOWLEDGED:' || k.claim_id, 'HANDOVER_UNACKNOWLEDGED', k.deadline,
+      'Handover not confirmed',
+      format('No confirmation was recorded for %s within 24 hours.', k.reference),
+      null, k.batch_id, false
+    from handover_private.subjects() k
+    where k.counterpart_role = 'HUB_ADMIN' and k.hub_id = p_hub and k.status = 'UNACKNOWLEDGED'
   )
   select ev.k, ev.t, ev.at, ev.ti, ev.msg, ev.did, ev.bid, ev.act
   from ev
@@ -6157,6 +6197,7 @@ DECLARE ngo uuid:=auth.uid(); pol routing_private.policies%rowtype; cut timestam
  IF ngo IS NULL OR NOT EXISTS(SELECT 1 FROM public.ngo_profiles n JOIN public.user_profiles u ON u.user_id=n.user_id AND u.role=n.role WHERE n.user_id=ngo AND n.role='NGO') THEN RAISE EXCEPTION 'NGO_PROFILE_REQUIRED'; END IF;
  SELECT * INTO pol FROM routing_private.policies ORDER BY created_at DESC,policy_id LIMIT 1;
  RETURN jsonb_build_object('contract','geolock.ngo-routing.v1','ngo_id',ngo,'server_now',cut,'policy_id',pol.policy_id,
+ 'pickup_time_rule',pol.body->>'pickup_time_rule',
  'authorization_enforced',EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='public.pickup_tasks'::regclass AND tgname='routing_task_authority' AND tgenabled='O'),
  'eligible_tasks',(SELECT coalesce(jsonb_agg(jsonb_build_object('task_id',t.task_id,'claim_id',t.claim_id,'load_kg',t.load_kg,
  'pickup_road_node_id',t.pickup_road_node_id,'task_status',t.task_status,'source_type',l.source_type,'title',d.title) ORDER BY t.created_at,t.task_id),'[]')
@@ -8557,7 +8598,10 @@ BEGIN
    OR EXISTS(SELECT 1 FROM jsonb_array_elements(obs->'donations') d WHERE d->>'donation_status' IS DISTINCT FROM CASE WHEN t.task_status='DISPATCHED' THEN 'PICKUP_IN_PROGRESS' ELSE 'CLAIMED' END)
   THEN RETURN 'RECORDED_COLLECTION_OR_SOURCE_CONFLICT'; END IF;
   IF t.task_status IN('PLANNED','DISPATCHED') AND (i.task_id IS NULL OR (t.task_status='DISPATCHED' AND (i.consumed_at IS NULL OR b.started_at IS NULL OR i.dispatch_xid IS NULL))) THEN RETURN 'MANAGED_DISPATCH_EVIDENCE_REQUIRED'; END IF;
-  IF le.expires_at>statement_timestamp() THEN RETURN 'LEASE_NOT_EXPIRED'; END IF;
+  -- Early mutual no-handover (Option B): only for a case the NGO opened with
+ -- report_my_unsuccessful_pickup, and only after both valid statements are NO
+ -- (checked above) and every custody/route check above has passed.
+ IF le.expires_at>statement_timestamp() AND rc.origin IS DISTINCT FROM 'NGO_REPORTED_NO_HANDOVER' THEN RETURN 'LEASE_NOT_EXPIRED'; END IF;
  END IF;
  RETURN NULL;
 END $$;
@@ -9373,30 +9417,7 @@ CREATE FUNCTION routing_private.permitted_pickup_interval(p jsonb, p_from timest
     SET "TimeZone" TO 'UTC'
     SET extra_float_digits TO '0'
     AS $$
- -- Earliest permitted interval (Asia/Kuala_Lumpur) that overlaps [p_from, p_to] for at
- -- least p_service minutes. DIRECT_DONATION: 09:00-18:00 every day. HUB_BATCH: the hub's
- -- operating_hours captured in the observation (a missing weekday = closed; '24:00' = end of
- -- day); invalid or missing hours give no interval. Returns NULL when nothing fits.
- SELECT jsonb_build_object('start',greatest(x.s,p_from),'end',least(x.e,p_to))
- FROM generate_series(((p_from AT TIME ZONE 'Asia/Kuala_Lumpur')::date-1)::timestamp,
-                      ((p_to AT TIME ZONE 'Asia/Kuala_Lumpur')::date)::timestamp, interval '1 day') d
- CROSS JOIN LATERAL (
-   SELECT '09:00'::text AS o, '18:00'::text AS c WHERE p->'listing'->>'source_type'='DIRECT_DONATION'
-   UNION ALL
-   SELECT iv->>'open', iv->>'close'
-   FROM jsonb_array_elements(CASE WHEN p->'listing'->>'source_type'='HUB_BATCH'
-                                   AND public.geolock_valid_operating_hours(p->'hub'->'operating_hours')
-                                  THEN coalesce(p->'hub'->'operating_hours'->lower(to_char(d,'dy')),'[]'::jsonb)
-                                  ELSE '[]'::jsonb END) iv
- ) h
- CROSS JOIN LATERAL (
-   SELECT (d::date+h.o::time) AT TIME ZONE 'Asia/Kuala_Lumpur' AS s,
-          CASE WHEN h.c='24:00' THEN (d::date+1)::timestamp AT TIME ZONE 'Asia/Kuala_Lumpur'
-               ELSE (d::date+h.c::time) AT TIME ZONE 'Asia/Kuala_Lumpur' END AS e
- ) x
- WHERE least(x.e,p_to)>=greatest(x.s,p_from)+make_interval(secs=>(p_service*60)::double precision)
- ORDER BY x.s, x.e
- LIMIT 1
+ SELECT routing_private.permitted_pickup_interval(p, p_from, p_to, p_service, time '18:00')
 $$;
 
 
@@ -9431,7 +9452,16 @@ BEGIN
  FOR i IN SELECT x.* FROM routing_private.items x WHERE x.route_id=p_route AND x.released_at IS NULL AND x.collected_at IS NULL
    AND NOT EXISTS(SELECT 1 FROM routing_private.deferred_stops d WHERE d.route_id=x.route_id AND d.task_id=x.task_id AND d.status='DEFERRED') ORDER BY x.ordinal LOOP
   obs:=routing_private.observe_task(i.task_id);
-  stale:=routing_private.task_digest(obs) IS DISTINCT FROM i.observation_digest
+  -- A started stop is compared with the state its own dispatch produced: the
+  -- CLAIMED -> PICKUP_IN_PROGRESS donation transition (and its updated_at) is
+  -- expected, but only while every donation row is still the version written by
+  -- the dispatch transaction (items.dispatch_xid). Any later write, even one that
+  -- only bumps updated_at, keeps the strict comparison. Every other planned field
+  -- must still match. Unstarted stops are compared exactly as before.
+  stale:=routing_private.task_digest(CASE WHEN i.consumed_at IS NOT NULL
+       AND routing_private.dispatch_untouched(obs,i.dispatch_xid)
+     THEN routing_private.dispatched_observation(obs,routing_private.snapshot_task(s.body,i.task_id))
+     ELSE obs END) IS DISTINCT FROM i.observation_digest
    OR NOT EXISTS(SELECT 1 FROM public.active_task_route_assignments WHERE task_id=i.task_id AND route_id=p_route);
   win:=routing_private.task_window(obs,s.cutoff,pol);
   IF i.consumed_at IS NOT NULL THEN
@@ -9704,13 +9734,22 @@ CREATE FUNCTION routing_private.task_window(p jsonb, p_cut timestamp with time z
     SET "TimeZone" TO 'UTC'
     SET extra_float_digits TO '0'
     AS $$
- SELECT CASE WHEN p_policy->>'pickup_time_rule'='HUB_OPERATING_HOURS_DIRECT_0900_1800'
-  THEN routing_private.restrict_to_pickup_hours(p,w) ELSE w END
+ SELECT CASE p_policy->>'pickup_time_rule'
+  WHEN 'HUB_OPERATING_HOURS_DIRECT_0900_1800' THEN routing_private.restrict_to_pickup_hours(p,w)
+  WHEN 'HUB_OPERATING_HOURS_DIRECT_0900_2100' THEN
+   CASE WHEN iv IS NULL THEN w || jsonb_build_object('end',w->'start')
+        ELSE w || iv END
+  ELSE w END
  FROM (SELECT jsonb_build_object('start',greatest(p_cut,(SELECT max((d->>'availability_start')::timestamptz) FROM jsonb_array_elements(p->'donations') d)),
  'end',least(p_cut+make_interval(secs=>((p_policy->>'horizon_minutes')::numeric*60)::double precision),
  (SELECT min((d->>'availability_end')::timestamptz) FROM jsonb_array_elements(p->'donations') d),
  (p->'listing'->>'listing_expires_at')::timestamptz),
  'service',CASE WHEN p->'listing'->>'source_type'='DIRECT_DONATION' THEN (p_policy->>'direct_service_minutes')::numeric ELSE (p_policy->>'hub_service_minutes')::numeric END) AS w) base
+ LEFT JOIN LATERAL (
+  SELECT routing_private.permitted_pickup_interval(p,(w->>'start')::timestamptz,
+   (w->>'end')::timestamptz,(w->>'service')::numeric,time '21:00') AS iv
+  WHERE p_policy->>'pickup_time_rule'='HUB_OPERATING_HOURS_DIRECT_0900_2100'
+ ) hours ON true
 $$;
 
 
@@ -13672,6 +13711,1488 @@ SET search_path = public, extensions;
 CREATE INDEX idx_road_coverage_gist ON public.road_network_coverage USING gist (coverage_area);
 CREATE INDEX idx_road_nodes_geog ON public.road_network_nodes USING gist (geog);
 
+-- 3c. Objects added after 2026-11-29 by migrations 20261130100000 .. 20261203100000
+--     (12 forward migrations). Final definitions copied READ-ONLY from the NEW KLSEL catalog on
+--     2026-12-10, not by concatenating the migration files: those files carry their own
+--     BEGIN/COMMIT, live-state preflight/postflight checks, SET LOCAL/LOCK TABLE statements and a
+--     policy INSERT derived from the then-newest row. Superseded intermediate definitions
+--     (get_my_notification_feed from 20261201110000/20261201120000, get_my_historical_planning_recovery
+--     from 20261201100000) are not repeated; only the deployed final versions appear here.
+--     The eight existing functions these migrations replaced are updated in place in section 3.
+SELECT pg_catalog.set_config('search_path', '', false);
+
+CREATE SCHEMA handover_private;
+
+-- 20261202100000_early_no_handover: unsuccessful-pickup report columns
+ALTER TABLE ONLY public.claim_reconciliation_cases
+    ADD COLUMN origin text,
+    ADD COLUMN report_reason text,
+    ADD COLUMN reported_by uuid,
+    ADD COLUMN reported_at timestamp with time zone;
+ALTER TABLE ONLY public.claim_reconciliation_cases
+    ADD CONSTRAINT claim_reconciliation_origin_check CHECK (((origin IS NULL) OR (origin = 'NGO_REPORTED_NO_HANDOVER'::text)));
+ALTER TABLE ONLY public.claim_reconciliation_cases
+    ADD CONSTRAINT claim_reconciliation_report_check CHECK ((((origin IS NULL) AND (report_reason IS NULL) AND (reported_by IS NULL) AND (reported_at IS NULL)) OR ((origin = 'NGO_REPORTED_NO_HANDOVER'::text) AND (reported_by IS NOT NULL) AND (reported_at IS NOT NULL) AND (report_reason = ANY (ARRAY['SOURCE_UNAVAILABLE'::text, 'ITEMS_NOT_READY'::text, 'HANDOVER_REFUSED'::text, 'OTHER'::text])))));
+
+CREATE TABLE handover_private.config (
+    singleton boolean DEFAULT true NOT NULL,
+    activated_at timestamp with time zone NOT NULL,
+    ack_window interval DEFAULT '24:00:00'::interval NOT NULL,
+    response_window interval DEFAULT '24:00:00'::interval NOT NULL
+);
+ALTER TABLE ONLY handover_private.config
+    ADD CONSTRAINT config_pkey PRIMARY KEY (singleton);
+ALTER TABLE ONLY handover_private.config
+    ADD CONSTRAINT config_ack_window_check CHECK ((ack_window > '00:00:00'::interval));
+ALTER TABLE ONLY handover_private.config
+    ADD CONSTRAINT config_response_window_check CHECK ((response_window > '00:00:00'::interval));
+ALTER TABLE ONLY handover_private.config
+    ADD CONSTRAINT config_singleton_check CHECK (singleton);
+
+CREATE TABLE public.handover_acknowledgements (
+    claim_id uuid NOT NULL,
+    listing_id uuid NOT NULL,
+    source_type text NOT NULL,
+    donation_id uuid,
+    batch_id uuid,
+    hub_id uuid,
+    actor_user_id uuid NOT NULL,
+    actor_role text NOT NULL,
+    handed_over boolean NOT NULL,
+    reason text,
+    request_id uuid NOT NULL,
+    submitted_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    ngo_user_id uuid,
+    ngo_collected boolean,
+    ngo_note text,
+    ngo_request_id uuid,
+    ngo_responded_at timestamp with time zone
+);
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_acknowledgements_pkey PRIMARY KEY (claim_id);
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_acknowledgements_ngo_request_id_key UNIQUE (ngo_request_id);
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_acknowledgements_request_id_key UNIQUE (request_id);
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_ack_reason_check CHECK (((handed_over AND (reason IS NULL)) OR ((NOT handed_over) AND (reason = ANY (ARRAY['NGO_DID_NOT_ARRIVE'::text, 'ITEMS_STILL_HERE'::text, 'PARTIAL_HANDOVER'::text, 'OTHER'::text])))));
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_ack_response_check CHECK ((((ngo_user_id IS NULL) AND (ngo_collected IS NULL) AND (ngo_note IS NULL) AND (ngo_request_id IS NULL) AND (ngo_responded_at IS NULL)) OR ((NOT handed_over) AND (ngo_user_id IS NOT NULL) AND (ngo_collected IS NOT NULL) AND (ngo_request_id IS NOT NULL) AND (ngo_responded_at IS NOT NULL) AND ((ngo_note IS NULL) OR ((char_length(ngo_note) >= 1) AND (char_length(ngo_note) <= 280))))));
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_ack_source_check CHECK ((((source_type = 'DIRECT_DONATION'::text) AND (donation_id IS NOT NULL) AND (batch_id IS NULL) AND (hub_id IS NULL) AND (actor_role = 'DONOR'::text)) OR ((source_type = 'HUB_BATCH'::text) AND (batch_id IS NOT NULL) AND (donation_id IS NULL) AND (hub_id IS NOT NULL) AND (actor_role = 'HUB_ADMIN'::text))));
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_acknowledgements_claim_id_fkey FOREIGN KEY (claim_id) REFERENCES public.donation_claims(claim_id);
+ALTER TABLE ONLY public.handover_acknowledgements
+    ADD CONSTRAINT handover_acknowledgements_listing_id_fkey FOREIGN KEY (listing_id) REFERENCES public.listings(listing_id);
+
+CREATE TABLE routing_private.matrix_arc_paths (
+    matrix_id uuid NOT NULL,
+    from_node text NOT NULL,
+    to_node text NOT NULL,
+    edge_ids integer[] NOT NULL,
+    distance_km numeric NOT NULL,
+    travel_minutes numeric NOT NULL,
+    edges_digest text NOT NULL,
+    network_snapshot_id text NOT NULL,
+    stored_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL
+);
+ALTER TABLE ONLY routing_private.matrix_arc_paths
+    ADD CONSTRAINT matrix_arc_paths_pkey PRIMARY KEY (matrix_id, from_node, to_node);
+ALTER TABLE ONLY routing_private.matrix_arc_paths
+    ADD CONSTRAINT matrix_arc_paths_check CHECK ((from_node <> to_node));
+ALTER TABLE ONLY routing_private.matrix_arc_paths
+    ADD CONSTRAINT matrix_arc_paths_check1 CHECK (((distance_km > (0)::numeric) AND (travel_minutes > (0)::numeric)));
+ALTER TABLE ONLY routing_private.matrix_arc_paths
+    ADD CONSTRAINT matrix_arc_paths_edge_ids_check CHECK (((cardinality(edge_ids) >= 1) AND (cardinality(edge_ids) <= 20000)));
+ALTER TABLE ONLY routing_private.matrix_arc_paths
+    ADD CONSTRAINT matrix_arc_paths_matrix_id_fkey FOREIGN KEY (matrix_id) REFERENCES routing_private.matrices(matrix_id) ON DELETE CASCADE;
+
+-- Functions (final deployed definitions)
+CREATE OR REPLACE FUNCTION handover_private.guard_acknowledgement()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE keep text[] := ARRAY['ngo_user_id','ngo_collected','ngo_note','ngo_request_id','ngo_responded_at'];
+BEGIN
+  IF TG_OP IN ('DELETE','TRUNCATE') THEN RAISE EXCEPTION 'HANDOVER_ACK_IMMUTABLE'; END IF;
+  IF (to_jsonb(OLD) - keep) IS DISTINCT FROM (to_jsonb(NEW) - keep)
+     OR OLD.ngo_request_id IS NOT NULL OR NEW.ngo_request_id IS NULL THEN
+    RAISE EXCEPTION 'HANDOVER_ACK_IMMUTABLE';
+  END IF;
+  RETURN NEW;
+END $function$;
+
+CREATE OR REPLACE FUNCTION handover_private.myt(p_at timestamp with time zone)
+ RETURNS text
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+  SELECT to_char(p_at AT TIME ZONE 'Asia/Kuala_Lumpur', 'DD Mon HH24:MI')
+$function$;
+
+CREATE OR REPLACE FUNCTION handover_private.reason_label(p_reason text)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+  SELECT CASE p_reason WHEN 'NGO_DID_NOT_ARRIVE' THEN 'NGO did not arrive'
+    WHEN 'ITEMS_STILL_HERE' THEN 'items are still here'
+    WHEN 'PARTIAL_HANDOVER' THEN 'only part was handed over'
+    WHEN 'OTHER' THEN 'other reason' END
+$function$;
+
+CREATE OR REPLACE FUNCTION handover_private.subjects()
+ RETURNS TABLE(claim_id uuid, listing_id uuid, source_type text, donation_id uuid, batch_id uuid, hub_id uuid, ngo_user_id uuid, ngo_name text, counterpart_user_id uuid, counterpart_role text, subject_title text, reference text, completed_at timestamp with time zone, deadline timestamp with time zone, status text, dispute_state text, handed_over boolean, reason text, acknowledged_at timestamp with time zone, response_deadline timestamp with time zone, ngo_collected boolean, ngo_note text, ngo_responded_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+  SELECT c.claim_id, c.listing_id, l.source_type, l.donation_id, l.batch_id, b.hub_id,
+    c.ngo_user_id, coalesce(n.ngo_name, 'The NGO'),
+    CASE l.source_type WHEN 'DIRECT_DONATION' THEN d.donor_user_id ELSE h.admin_user_id END,
+    CASE l.source_type WHEN 'DIRECT_DONATION' THEN 'DONOR' ELSE 'HUB_ADMIN' END,
+    CASE l.source_type WHEN 'DIRECT_DONATION' THEN coalesce(d.title, 'Donation')
+      ELSE coalesce(cat.category_name || ' batch', 'Hub batch') END,
+    CASE l.source_type WHEN 'DIRECT_DONATION'
+      THEN 'DN-' || upper(left(replace(l.donation_id::text, '-', ''), 8))
+      ELSE 'HB-' || upper(left(replace(l.batch_id::text, '-', ''), 8)) END,
+    c.closed_at, c.closed_at + cfg.ack_window,
+    CASE WHEN a.claim_id IS NOT NULL AND a.handed_over THEN 'CONFIRMED'
+      WHEN a.claim_id IS NOT NULL THEN 'DISPUTED'
+      WHEN c.close_reason = 'RECONCILED_HANDOVER_CONFIRMED' THEN 'RECONCILED_CONFIRMED'
+      WHEN NOT req.requested THEN 'NOT_REQUESTED'
+      WHEN statement_timestamp() < c.closed_at + cfg.ack_window THEN 'AWAITING_CONFIRMATION'
+      ELSE 'UNACKNOWLEDGED' END,
+    CASE WHEN a.claim_id IS NULL OR a.handed_over THEN NULL
+      WHEN a.ngo_collected THEN 'NGO_MAINTAINS'
+      WHEN a.ngo_collected = false THEN 'NGO_WITHDREW'
+      WHEN statement_timestamp() < a.submitted_at + cfg.response_window THEN 'AWAITING_NGO'
+      ELSE 'NGO_NO_RESPONSE' END,
+    a.handed_over, a.reason, a.submitted_at,
+    CASE WHEN a.claim_id IS NOT NULL AND NOT a.handed_over THEN a.submitted_at + cfg.response_window END,
+    a.ngo_collected, a.ngo_note, a.ngo_responded_at
+  FROM public.donation_claims c
+  JOIN public.listings l ON l.listing_id = c.listing_id
+  CROSS JOIN handover_private.config cfg
+  LEFT JOIN public.donations d ON d.donation_id = l.donation_id
+  LEFT JOIN public.hub_batches b ON b.batch_id = l.batch_id
+  LEFT JOIN public.community_hubs h ON h.hub_id = b.hub_id
+  LEFT JOIN public.donation_categories cat ON cat.category_id = b.batch_category_id
+  LEFT JOIN public.ngo_profiles n ON n.user_id = c.ngo_user_id
+  LEFT JOIN public.handover_acknowledgements a ON a.claim_id = c.claim_id
+  CROSS JOIN LATERAL (
+    SELECT c.close_reason IS NULL AND c.closed_at IS NOT NULL AND c.closed_at >= cfg.activated_at
+      AND EXISTS (SELECT 1 FROM public.audit_events e WHERE e.claim_id = c.claim_id
+                  AND e.event_type = 'COMPLETE_PICKUP' AND e.outcome = 'SUCCESS') AS requested
+  ) req
+  WHERE c.claim_status = 'COMPLETED'
+$function$;
+
+CREATE OR REPLACE FUNCTION public.acknowledge_my_handover(p_claim uuid, p_handed_over boolean, p_reason text, p_request uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  uid uuid := auth.uid();
+  actor text := 'user:' || auth.uid();
+  payload jsonb := jsonb_build_object('claim', p_claim, 'handed_over', p_handed_over, 'reason', p_reason);
+  prior jsonb; result jsonb; s record; v_at timestamptz;
+BEGIN
+  IF uid IS NULL THEN RAISE EXCEPTION 'UNAUTHENTICATED'; END IF;
+  IF p_claim IS NULL OR p_handed_over IS NULL OR p_request IS NULL THEN
+    RAISE EXCEPTION 'CLAIM_ANSWER_AND_REQUEST_REQUIRED';
+  END IF;
+  prior := resolution_private.receipt(actor, p_request, 'HANDOVER_ACKNOWLEDGEMENT', payload);
+  IF prior IS NOT NULL THEN RETURN prior; END IF;
+  IF (p_handed_over AND p_reason IS NOT NULL) OR (NOT p_handed_over AND (p_reason IS NULL OR
+      p_reason NOT IN ('NGO_DID_NOT_ARRIVE','ITEMS_STILL_HERE','PARTIAL_HANDOVER','OTHER'))) THEN
+    RAISE EXCEPTION 'HANDOVER_ACK_REASON_INVALID';
+  END IF;
+  -- Serialises statements for this claim only. No claim, lease, custody or route row is
+  -- locked or written, so route operations are never blocked.
+  PERFORM pg_advisory_xact_lock(hashtextextended('handover-ack:' || p_claim::text, 0));
+  SELECT * INTO s FROM handover_private.subjects() x WHERE x.claim_id = p_claim;
+  IF s.claim_id IS NULL OR s.counterpart_user_id IS DISTINCT FROM uid OR NOT EXISTS (
+       SELECT 1 FROM public.user_profiles u WHERE u.user_id = uid AND u.role = s.counterpart_role) THEN
+    RAISE EXCEPTION 'HANDOVER_ACK_FORBIDDEN';
+  END IF;
+  IF s.status IN ('CONFIRMED','DISPUTED') THEN RAISE EXCEPTION 'HANDOVER_ACK_ALREADY_RECORDED'; END IF;
+  IF s.status IN ('NOT_REQUESTED','RECONCILED_CONFIRMED') THEN RAISE EXCEPTION 'HANDOVER_ACK_NOT_REQUESTED'; END IF;
+  IF s.status <> 'AWAITING_CONFIRMATION' OR clock_timestamp() >= s.deadline THEN
+    RAISE EXCEPTION 'HANDOVER_ACK_WINDOW_CLOSED';
+  END IF;
+
+  INSERT INTO public.handover_acknowledgements(claim_id, listing_id, source_type, donation_id, batch_id, hub_id,
+    actor_user_id, actor_role, handed_over, reason, request_id)
+  VALUES (p_claim, s.listing_id, s.source_type, s.donation_id, s.batch_id,
+    CASE WHEN s.source_type = 'HUB_BATCH' THEN s.hub_id END,
+    uid, s.counterpart_role, p_handed_over, p_reason, p_request)
+  RETURNING submitted_at INTO v_at;
+  INSERT INTO public.audit_events(actor_user_id, actor_role, entity_type, entity_id, event_type, request_id,
+    claim_id, reason_code, outcome, details)
+  VALUES (uid, s.counterpart_role, 'CLAIM', p_claim,
+    CASE WHEN p_handed_over THEN 'HANDOVER_ACKNOWLEDGED' ELSE 'HANDOVER_DISPUTED' END,
+    p_request, p_claim, p_reason, 'SUCCESS',
+    jsonb_build_object('handed_over', p_handed_over, 'source_type', s.source_type,
+      'donation_id', s.donation_id, 'batch_id', s.batch_id, 'reference', s.reference,
+      'completed_at', s.completed_at, 'deadline', s.deadline, 'custody_changed', false));
+  result := jsonb_build_object('contract', 'geolock.handover-acknowledgement.v1',
+    'outcome', CASE WHEN p_handed_over THEN 'CONFIRMED' ELSE 'DISPUTED' END,
+    'claim_id', p_claim, 'reference', s.reference, 'handed_over', p_handed_over, 'reason', p_reason,
+    'acknowledged_at', v_at, 'custody_changed', false);
+  RETURN resolution_private.save_receipt(actor, p_request, 'HANDOVER_ACKNOWLEDGEMENT', payload, result);
+END $function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_candidate_geometry(p_candidate uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  ngo uuid := auth.uid();
+  c routing_private.candidates%rowtype; s routing_private.snapshots%rowtype;
+  stored boolean; routes jsonb := '[]'; legs jsonb; all_legs jsonb := '[]'; route jsonb; stop jsonb;
+  seq integer; node text; node_task uuid; node_visible boolean; vis boolean; task uuid;
+BEGIN
+  IF ngo IS NULL THEN RAISE EXCEPTION 'UNAUTHENTICATED'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ngo_profiles n WHERE n.user_id = ngo AND n.active_flag) THEN
+    RAISE EXCEPTION 'ACTIVE_NGO_ONLY';
+  END IF;
+  SELECT * INTO c FROM routing_private.candidates WHERE candidate_id = p_candidate;
+  IF FOUND THEN SELECT * INTO s FROM routing_private.snapshots WHERE snapshot_id = c.snapshot_id; END IF;
+  IF c.candidate_id IS NULL OR s.ngo_id IS DISTINCT FROM ngo THEN RAISE EXCEPTION 'CANDIDATE_NOT_FOUND'; END IF;
+  stored := s.matrix_id IS NOT NULL AND EXISTS (SELECT 1 FROM routing_private.matrix_arc_paths WHERE matrix_id = s.matrix_id);
+  FOR route IN SELECT value FROM jsonb_array_elements(coalesce(c.body->'plan'->'routes', '[]')) LOOP
+    legs := '[]'; seq := 0;
+    node := route->>'start_node_id'; node_task := NULL; node_visible := true;
+    FOR stop IN SELECT value FROM jsonb_array_elements(coalesce(route->'stops', '[]')) LOOP
+      task := (stop->>'task_id')::uuid;
+      vis := EXISTS (SELECT 1 FROM public.pickup_tasks t
+                      WHERE t.task_id = task AND t.ngo_user_id = ngo AND routing_private.coord_location_allowed(t.claim_id));
+      seq := seq + 1;
+      legs := legs || routing_private.geometry_leg(s.matrix_id, node, stop->>'road_node_id', node_visible AND vis, 'PLANNED', seq, node_task, task);
+      node := stop->>'road_node_id'; node_task := task; node_visible := vis;
+    END LOOP;
+    seq := seq + 1;
+    legs := legs || routing_private.geometry_leg(s.matrix_id, node, route->>'end_node_id', node_visible, 'RETURN', seq, node_task, NULL);
+    routes := routes || jsonb_build_array(jsonb_build_object('vehicle_id', route->>'vehicle_id',
+      'start_node_id', route->>'start_node_id', 'end_node_id', route->>'end_node_id',
+      'geometry_status', routing_private.geometry_status(legs, stored), 'legs', legs));
+    all_legs := all_legs || legs;
+  END LOOP;
+  RETURN jsonb_build_object('contract', 'geolock.candidate-geometry.v1', 'ngo_id', ngo, 'candidate_id', p_candidate,
+    'snapshot_id', s.snapshot_id, 'server_now', clock_timestamp(),
+    'geometry_status', routing_private.geometry_status(all_legs, stored), 'routes', routes);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_claim_references()
+ RETURNS TABLE(claim_id uuid, listing_id uuid, source_type text, donation_id uuid, batch_id uuid)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS $function$
+begin
+  if auth.uid() is null or not exists(select 1 from public.ngo_profiles n
+    where n.user_id=auth.uid() and n.active_flag) then
+    raise exception 'ACTIVE_NGO_ONLY';
+  end if;
+  return query
+  select c.claim_id, c.listing_id, l.source_type::text,
+         case when l.source_type='DIRECT_DONATION' then l.donation_id end,
+         case when l.source_type='HUB_BATCH' then l.batch_id end
+    from public.donation_claims c
+    join public.listings l on l.listing_id=c.listing_id
+   where c.ngo_user_id=auth.uid()
+   order by c.claimed_at desc, c.claim_id;
+end
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_current_pickup_contact(p_route uuid, p_task uuid)
+ RETURNS TABLE(task_id uuid, source_type text, contact_name text, contact_phone text)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  v_ngo uuid := auth.uid();
+  v_claim uuid;
+  v_listing uuid;
+  v_source text;
+  v_donation uuid;
+  v_batch uuid;
+  v_person uuid;
+  v_name text;
+  v_phone text;
+BEGIN
+  IF v_ngo IS NULL THEN
+    RAISE EXCEPTION 'UNAUTHENTICATED';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ngo_profiles n WHERE n.user_id = v_ngo AND n.active_flag) THEN
+    RAISE EXCEPTION 'ACTIVE_NGO_ONLY';
+  END IF;
+
+  -- Route authority: same conditions as the route read (get_my_authorized_route), plus
+  -- the route must have been started.
+  -- Stop: dispatched, unresolved, not detached or deferred, and the route's current stop.
+  SELECT t.claim_id, l.listing_id, l.source_type, l.donation_id, l.batch_id
+    INTO v_claim, v_listing, v_source, v_donation, v_batch
+    FROM routing_private.bindings b
+    JOIN public.pickup_routes r ON r.route_id = b.route_id
+    JOIN routing_private.items i ON i.route_id = b.route_id
+    JOIN public.pickup_tasks t ON t.task_id = i.task_id
+    JOIN public.listings l ON l.listing_id = t.listing_id
+   WHERE b.route_id = p_route
+     AND b.ngo_id = v_ngo
+     AND b.closed_at IS NULL
+     AND b.started_at IS NOT NULL
+     AND r.ngo_user_id = v_ngo
+     AND r.route_status = 'IN_PROGRESS'
+     AND r.vehicle_id = b.vehicle_id
+     AND r.validation_reference = b.candidate_id::text
+     AND EXISTS (SELECT 1 FROM routing_private.candidates c
+                   JOIN routing_private.validations v ON v.candidate_id = c.candidate_id
+                   JOIN routing_private.snapshots s ON s.snapshot_id = c.snapshot_id
+                  WHERE c.candidate_id = b.candidate_id AND v.candidate_digest = c.digest
+                    AND r.matrix_id = s.matrix_id::text)
+     AND i.task_id = p_task
+     AND i.consumed_at IS NOT NULL
+     AND i.collected_at IS NULL
+     AND i.released_at IS NULL
+     AND t.ngo_user_id = v_ngo
+     AND t.task_status = 'DISPATCHED'
+     AND NOT routing_private.is_detached(p_route, p_task)
+     AND NOT EXISTS (SELECT 1 FROM routing_private.deferred_stops d
+                      WHERE d.route_id = p_route AND d.task_id = p_task)
+     AND i.ordinal = (SELECT min(x.ordinal) FROM routing_private.items x
+                       WHERE x.route_id = p_route AND x.collected_at IS NULL AND x.released_at IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM routing_private.deferred_stops d
+                                          WHERE d.route_id = x.route_id AND d.task_id = x.task_id));
+
+  IF NOT FOUND
+     -- Claim, lease and listing authority: the existing private-location gate.
+     OR NOT routing_private.coord_location_allowed(v_claim)
+     OR EXISTS (SELECT 1 FROM public.claim_reconciliation_cases rc
+                 WHERE rc.claim_id = v_claim AND rc.case_status IN ('OPEN','MANUAL_REVIEW'))
+     OR EXISTS (SELECT 1 FROM resolution_private.cases rc
+                 WHERE rc.route_id = p_route AND rc.status IN ('AWAITING_EVIDENCE','MANUAL_REVIEW')) THEN
+    RAISE EXCEPTION 'PICKUP_CONTACT_UNAVAILABLE';
+  END IF;
+
+  IF v_source = 'DIRECT_DONATION' THEN
+    SELECT d.donor_user_id INTO v_person FROM public.donations d WHERE d.donation_id = v_donation;
+    SELECT u.full_name, u.phone_number INTO v_name, v_phone FROM public.user_profiles u WHERE u.user_id = v_person;
+  ELSIF v_source = 'HUB_BATCH' THEN
+    -- The hub's own name and registered phone (its admin's profile). Batch members'
+    -- donors are never read.
+    SELECT h.hub_name, h.admin_user_id INTO v_name, v_person
+      FROM public.hub_batches hb JOIN public.community_hubs h ON h.hub_id = hb.hub_id
+     WHERE hb.batch_id = v_batch;
+    SELECT u.phone_number INTO v_phone FROM public.user_profiles u WHERE u.user_id = v_person;
+  ELSE
+    RAISE EXCEPTION 'PICKUP_CONTACT_UNAVAILABLE';
+  END IF;
+
+  v_phone := public.geolock_normalise_phone(v_phone);
+  RETURN QUERY SELECT p_task, v_source,
+    nullif(btrim(v_name), ''),
+    CASE WHEN v_phone ~ '^\+?[0-9]{9,15}$' THEN v_phone END;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_handover_acknowledgements(p_role text, p_hub uuid DEFAULT NULL::uuid, p_subject uuid DEFAULT NULL::uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE uid uuid := auth.uid();
+BEGIN
+  IF uid IS NULL OR p_role IS NULL OR NOT EXISTS (
+    SELECT 1 FROM public.user_profiles u WHERE u.user_id = uid AND u.role = p_role
+  ) OR NOT (CASE p_role
+    WHEN 'DONOR' THEN p_hub IS NULL
+    WHEN 'NGO' THEN p_hub IS NULL AND EXISTS (
+      SELECT 1 FROM public.ngo_profiles n WHERE n.user_id = uid AND n.active_flag)
+    WHEN 'HUB_ADMIN' THEN EXISTS (
+      SELECT 1 FROM public.community_hubs h WHERE h.hub_id = p_hub AND h.admin_user_id = uid)
+    ELSE false END)
+  THEN
+    RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'HANDOVER_ACK_SCOPE_FORBIDDEN';
+  END IF;
+  RETURN jsonb_build_object('contract', 'geolock.handover-acknowledgements.v1', 'rows', coalesce((
+    SELECT jsonb_agg(jsonb_build_object(
+      'claim_id', s.claim_id, 'source_type', s.source_type, 'donation_id', s.donation_id,
+      'batch_id', s.batch_id, 'reference', s.reference, 'title', s.subject_title,
+      'ngo_name', s.ngo_name, 'counterpart_role', s.counterpart_role,
+      'completed_at', s.completed_at, 'deadline', s.deadline, 'status', s.status,
+      'dispute_state', s.dispute_state, 'handed_over', s.handed_over, 'reason', s.reason,
+      'acknowledged_at', s.acknowledged_at, 'response_deadline', s.response_deadline,
+      'ngo_collected', s.ngo_collected, 'ngo_note', s.ngo_note, 'ngo_responded_at', s.ngo_responded_at,
+      'can_acknowledge', p_role <> 'NGO' AND s.status = 'AWAITING_CONFIRMATION',
+      'can_respond', p_role = 'NGO' AND s.dispute_state = 'AWAITING_NGO')
+      ORDER BY s.completed_at DESC, s.claim_id)
+    FROM (SELECT * FROM handover_private.subjects() x
+          WHERE CASE p_role
+            WHEN 'DONOR' THEN x.counterpart_role = 'DONOR' AND x.counterpart_user_id = uid
+            WHEN 'NGO' THEN x.ngo_user_id = uid
+            ELSE x.counterpart_role = 'HUB_ADMIN' AND x.hub_id = p_hub AND x.counterpart_user_id = uid END
+            AND (p_subject IS NULL OR p_subject IN (x.claim_id, x.donation_id, x.batch_id))
+            AND (p_subject IS NOT NULL OR x.status <> 'NOT_REQUESTED')
+          ORDER BY x.completed_at DESC, x.claim_id LIMIT 100) s), '[]'::jsonb));
+END $function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_historical_planning_recovery(p_request uuid, p_snapshot uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+ SET "TimeZone" TO 'UTC'
+AS $function$
+DECLARE
+ ngo uuid := auth.uid();
+ s routing_private.snapshots%rowtype;
+ horizon_end timestamptz;
+ checked_at timestamptz;
+ automatic_request uuid;
+ evidence record;
+ evidence_body jsonb := '{}'::jsonb;
+ status text;
+BEGIN
+ IF ngo IS NULL THEN RAISE EXCEPTION 'UNAUTHENTICATED'; END IF;
+ IF NOT EXISTS (
+  SELECT FROM public.ngo_profiles n JOIN public.user_profiles u ON u.user_id = n.user_id AND u.role = n.role
+  WHERE n.user_id = ngo AND n.active_flag AND n.role = 'NGO'
+ ) THEN RAISE EXCEPTION 'ACTIVE_NGO_PROFILE_REQUIRED'; END IF;
+
+ SELECT * INTO s FROM routing_private.snapshots
+ WHERE snapshot_id = p_snapshot AND request_id = p_request AND ngo_id = ngo;
+ IF NOT FOUND THEN RAISE EXCEPTION 'HISTORICAL_PLANNING_UNAVAILABLE'; END IF;
+
+ -- A busy writer is an uncertain outcome. READ COMMITTED lets the evidence
+ -- statement see commits made before the locks were acquired.
+ horizon_end := routing_private.planning_horizon_end(s.cutoff, s.body);
+ IF current_setting('transaction_isolation') <> 'read committed'
+    OR NOT pg_try_advisory_xact_lock(hashtextextended('routing-snapshot-submission:' || p_snapshot::text, 0))
+    OR NOT pg_try_advisory_xact_lock(hashtextextended('routing-ngo:' || ngo::text, 0)) THEN
+  status := 'UNCONFIRMED';
+ ELSE
+  automatic_request := extensions.uuid_generate_v5(p_snapshot, 'geolock-worker-v1:authorize-auto-now');
+  WITH candidates AS MATERIALIZED (
+   SELECT c.candidate_id, c.digest FROM routing_private.candidates c WHERE c.snapshot_id = p_snapshot
+  ), routes AS MATERIALIZED (
+   SELECT b.route_id FROM routing_private.bindings b
+   WHERE b.ngo_id = ngo AND b.candidate_id IN (SELECT candidate_id FROM candidates)
+   UNION
+   SELECT r.route_id FROM public.pickup_routes r WHERE r.ngo_user_id = ngo
+     AND (r.matrix_id = s.matrix_id::text
+          OR r.validation_reference IN (SELECT candidate_id::text FROM candidates))
+  ), owner_receipts AS MATERIALIZED (
+   SELECT r.request_id, r.result FROM routing_private.requests r
+   WHERE r.ngo_id = ngo AND r.operation IN ('AUTHORIZE', 'AUTHORIZE_START')
+  ), matched_receipts AS MATERIALIZED (
+   SELECT r.* FROM owner_receipts r
+   WHERE r.request_id IN (p_request, automatic_request)
+      OR r.result->>'snapshot_id' = p_snapshot::text
+      OR r.result->>'candidate_id' IN (SELECT candidate_id::text FROM candidates)
+      OR r.result->>'route_id' IN (SELECT route_id::text FROM routes)
+      OR (r.result->'route_ids') ?| ARRAY(SELECT route_id::text FROM routes)
+      OR r.result->>'authorization_request_id' = automatic_request::text
+  )
+  SELECT
+   ARRAY(SELECT candidate_id FROM candidates ORDER BY candidate_id) AS candidate_ids,
+   ARRAY(SELECT c.candidate_id FROM candidates c WHERE EXISTS (
+          SELECT FROM routing_private.validations v
+          WHERE v.candidate_id = c.candidate_id AND v.candidate_digest = c.digest
+        ) ORDER BY c.candidate_id) AS attested_candidate_ids,
+   -- Stricter than attested: ANY validation row for any candidate, whatever its digest.
+   EXISTS(SELECT FROM routing_private.validations v
+          WHERE v.candidate_id IN (SELECT candidate_id FROM candidates)) AS any_validation,
+   ARRAY(SELECT route_id FROM routes ORDER BY route_id) AS route_ids,
+   ARRAY(SELECT r.request_id FROM owner_receipts r
+         WHERE r.request_id IN (SELECT request_id FROM matched_receipts)
+            OR r.request_id::text IN (SELECT result->>'authorization_request_id' FROM matched_receipts)
+            OR r.result->>'authorization_request_id' IN (SELECT request_id::text FROM matched_receipts)
+         ORDER BY r.request_id) AS receipt_request_ids,
+   EXISTS(SELECT FROM owner_receipts r
+          WHERE NOT EXISTS (
+           SELECT FROM routing_private.snapshots other
+           WHERE other.ngo_id = ngo AND other.snapshot_id <> p_snapshot
+             AND (other.snapshot_id::text = r.result->>'snapshot_id'
+                  OR EXISTS (SELECT FROM routing_private.candidates c
+                    WHERE c.snapshot_id = other.snapshot_id
+                      AND c.candidate_id::text = r.result->>'candidate_id'))
+          )
+         ) AS has_unresolved_receipt,
+   EXISTS(SELECT FROM pg_trigger t
+          WHERE t.tgrelid = 'routing_private.candidates'::regclass
+            AND t.tgname = 'fence_expired_routing_candidate'
+            AND t.tgfoid = 'routing_private.fence_expired_routing_candidate()'::regprocedure
+            AND t.tgenabled = 'A') AS fence_enabled
+  INTO evidence;
+
+  checked_at := clock_timestamp();
+  -- Terminal outcomes need: no route, no matched or unresolved receipt, the
+  -- candidate fence enabled, a valid horizon and checked_at past it. Whether
+  -- the snapshot was sealed no longer matters (P3-1): after horizon_end the
+  -- fence refuses every candidate and the inner authorisation refuses every
+  -- departure (p_depart_at > cutoff + horizon_minutes -> INVALID_DEPARTURE).
+  status := CASE
+   WHEN cardinality(evidence.route_ids) > 0 THEN 'COMMITTED_ROUTE'
+   WHEN cardinality(evidence.receipt_request_ids) > 0 THEN 'UNCONFIRMED'
+   WHEN evidence.has_unresolved_receipt OR NOT evidence.fence_enabled
+     OR horizon_end IS NULL OR checked_at < horizon_end THEN
+     CASE WHEN cardinality(evidence.candidate_ids) > 0 THEN 'CANDIDATE_EXISTS' ELSE 'UNCONFIRMED' END
+   WHEN cardinality(evidence.candidate_ids) = 0 THEN 'EXPIRED_NO_COMMIT'
+   -- P3-2: candidates exist but none was ever validated, and the horizon has
+   -- strictly passed, so no departure can satisfy the inner authorisation.
+   WHEN NOT evidence.any_validation AND cardinality(evidence.attested_candidate_ids) = 0
+     AND checked_at > horizon_end THEN 'EXPIRED_UNATTESTED'
+   ELSE 'CANDIDATE_EXISTS'
+  END;
+  evidence_body := jsonb_build_object(
+   'candidate_ids', evidence.candidate_ids, 'attested_candidate_ids', evidence.attested_candidate_ids,
+   'route_ids', evidence.route_ids, 'receipt_request_ids', evidence.receipt_request_ids
+  );
+ END IF;
+
+ RETURN jsonb_build_object(
+  'contract', 'geolock.historical-planning-recovery.v1', 'ngo_id', ngo,
+  'request_id', p_request, 'snapshot_id', p_snapshot, 'outcome', status,
+  'checked_at', coalesce(checked_at, clock_timestamp()), 'horizon_end', horizon_end
+ ) || evidence_body;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_notification_feed(p_role text, p_hub uuid DEFAULT NULL::uuid, p_limit integer DEFAULT 50, p_before_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_before_id text DEFAULT NULL::text)
+ RETURNS TABLE(event_id text, event_type text, occurred_at timestamp with time zone, title text, message text, target_type text, target_id uuid, needs_action boolean)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  actor uuid := auth.uid();
+BEGIN
+  IF actor IS NULL OR p_role IS NULL OR NOT EXISTS (
+    SELECT 1 FROM public.user_profiles u WHERE u.user_id = actor AND u.role = p_role
+  ) OR NOT (CASE p_role
+    WHEN 'DONOR' THEN p_hub IS NULL AND EXISTS (
+      SELECT 1 FROM public.donor_profiles d WHERE d.user_id = actor)
+    WHEN 'NGO' THEN p_hub IS NULL AND EXISTS (
+      SELECT 1 FROM public.ngo_profiles n WHERE n.user_id = actor AND n.active_flag)
+    WHEN 'HUB_ADMIN' THEN EXISTS (
+      SELECT 1 FROM public.community_hubs h WHERE h.hub_id = p_hub AND h.admin_user_id = actor)
+    ELSE false END)
+  THEN
+    RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'NOTIFICATION_SCOPE_FORBIDDEN';
+  END IF;
+  IF (p_before_at IS NULL) <> (p_before_id IS NULL)
+    OR (p_before_id IS NOT NULL AND (length(p_before_id) NOT BETWEEN 1 AND 160))
+    OR (p_before_at IS NOT NULL AND NOT isfinite(p_before_at))
+  THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'INVALID_NOTIFICATION_CURSOR';
+  END IF;
+
+  RETURN QUERY
+  WITH donations AS MATERIALIZED (
+    SELECT d.donation_id, d.created_at
+    FROM public.donations d
+    WHERE p_role = 'DONOR' AND d.donor_user_id = actor
+  ), reservations AS MATERIALIZED (
+    SELECT r.reservation_id, r.donation_id, r.hub_id, r.reserved_at,
+      row_number() OVER (PARTITION BY r.donation_id
+        ORDER BY r.reserved_at DESC, r.reservation_id DESC) = 1 AS latest
+    FROM donations d JOIN public.hub_reservations r USING (donation_id)
+  ), donor_listings AS (
+    SELECT l.listing_id, d.donation_id, NULL::timestamptz AS added_at
+    FROM donations d JOIN public.listings l ON l.donation_id = d.donation_id
+    WHERE l.source_type = 'DIRECT_DONATION'
+    UNION ALL
+    SELECT l.listing_id, d.donation_id, m.added_at
+    FROM donations d JOIN public.hub_batch_members m USING (donation_id)
+    JOIN public.hub_batches b ON b.batch_id = m.batch_id AND b.hub_id = m.hub_id
+    JOIN public.listings l ON l.batch_id = b.batch_id AND l.source_type = 'HUB_BATCH'
+    WHERE m.membership_status = 'ACTIVE' AND b.published_at IS NOT NULL
+  ), claims AS MATERIALIZED (
+    SELECT c.*, l.source_type, l.donation_id AS direct_donation, l.batch_id,
+      s.donation_id AS donor_target, source_actor.user_id AS counterpart,
+      CASE WHEN l.source_type = 'DIRECT_DONATION'
+        THEN coalesce(nullif(btrim(d.title), ''), 'the donation')
+        WHEN cat.category_name IS NOT NULL THEN 'the ' || cat.category_name || ' batch'
+        ELSE 'the batch' END AS subject_label,
+      s.target_type, s.target_id
+    FROM (
+      SELECT c0.claim_id, dl.donation_id, 'donation'::text AS target_type, dl.donation_id AS target_id
+      FROM donor_listings dl JOIN public.donation_claims c0 USING (listing_id)
+      WHERE dl.added_at IS NULL OR dl.added_at <= c0.claimed_at
+      UNION ALL
+      SELECT c0.claim_id, NULL::uuid,
+        CASE WHEN c0.claim_status <> 'ACTIVE' OR EXISTS (
+          SELECT 1 FROM public.claim_leases le WHERE le.claim_id = c0.claim_id
+          AND (le.lease_status = 'EXPIRED' OR
+            (le.lease_status = 'ACTIVE' AND le.expires_at > statement_timestamp()))
+        ) THEN 'claim' END, c0.claim_id
+      FROM public.donation_claims c0
+      WHERE p_role = 'NGO' AND c0.ngo_user_id = actor
+      UNION ALL
+      SELECT c0.claim_id, NULL::uuid, 'hubBatch', b.batch_id
+      FROM public.hub_batches b JOIN public.listings l0 USING (batch_id)
+      JOIN public.donation_claims c0 USING (listing_id)
+      WHERE p_role = 'HUB_ADMIN' AND b.hub_id = p_hub AND l0.source_type = 'HUB_BATCH'
+    ) s
+    JOIN public.donation_claims c USING (claim_id)
+    JOIN public.listings l ON l.listing_id = c.listing_id
+    LEFT JOIN public.donations d ON d.donation_id = l.donation_id
+    LEFT JOIN public.hub_batches b ON b.batch_id = l.batch_id
+    LEFT JOIN public.donation_categories cat ON cat.category_id = b.batch_category_id
+    LEFT JOIN public.community_hubs h ON h.hub_id = b.hub_id
+    LEFT JOIN public.user_profiles source_actor ON
+      (l.source_type = 'DIRECT_DONATION' AND source_actor.user_id = d.donor_user_id AND source_actor.role = 'DONOR')
+      OR (l.source_type = 'HUB_BATCH' AND source_actor.user_id = h.admin_user_id AND source_actor.role = 'HUB_ADMIN')
+  ), cases AS MATERIALIZED (
+    SELECT rc.case_id, rc.claim_id, rc.opened_at, rc.resolved_at, rc.case_status,
+      rc.evidence_round, rc.resolution_reason, c.claim_status, c.closed_at, c.close_reason,
+      c.subject_label,
+      rc.case_status = 'OPEN' AND rc.resolved_at IS NULL
+        AND rc.review_requested_by IS NULL AND NOT EXISTS (
+          SELECT 1 FROM public.claim_reconciliation_evidence e
+          WHERE e.case_id = rc.case_id AND e.evidence_round = rc.evidence_round
+            AND e.actor_user_id = actor
+        ) AS awaiting_statement,
+      CASE WHEN p_role = 'NGO' THEN c.counterpart ELSE ngo.user_id END AS counterpart,
+      CASE p_role WHEN 'NGO' THEN 'ngoReconciliation'
+        WHEN 'DONOR' THEN 'donorReconciliation' ELSE 'hubBatch' END AS dest,
+      c.target_id AS dest_id
+    FROM claims c JOIN public.claim_reconciliation_cases rc ON rc.claim_id = c.claim_id
+      AND rc.listing_id = c.listing_id AND rc.source_type = c.source_type
+      AND rc.donation_id IS NOT DISTINCT FROM c.direct_donation
+    LEFT JOIN public.user_profiles ngo ON ngo.user_id = c.ngo_user_id AND ngo.role = 'NGO'
+    WHERE p_role <> 'DONOR' OR c.source_type = 'DIRECT_DONATION'
+  ), terminal_cases AS MATERIALIZED (
+    SELECT c.*
+    FROM cases c
+    WHERE c.case_status IN ('RESOLVED_COLLECTED', 'RESOLVED_RELEASED')
+      AND c.resolved_at BETWEEN c.opened_at AND statement_timestamp()
+  ), reconciled_closures AS MATERIALIZED (
+    -- The existing finalizers write these paired reasons on the same claim
+    -- and case. Use their ordering as a consistency check, not a time match.
+    SELECT c.claim_id
+    FROM terminal_cases c
+    WHERE c.closed_at BETWEEN c.opened_at AND c.resolved_at
+      AND (
+        (c.case_status = 'RESOLVED_COLLECTED' AND c.claim_status = 'COMPLETED'
+          AND c.resolution_reason = 'BOTH_PARTIES_CONFIRMED_HANDOVER'
+          AND c.close_reason = 'RECONCILED_HANDOVER_CONFIRMED')
+        OR (c.case_status = 'RESOLVED_RELEASED' AND c.claim_status = 'RELEASED'
+          AND (
+            (c.resolution_reason = 'BOTH_PARTIES_CONFIRMED_NO_HANDOVER'
+              AND c.close_reason IN ('RECONCILED_NO_HANDOVER', 'RECONCILED_STARTED_NO_HANDOVER'))
+            OR (c.resolution_reason = 'ROUTE_INTERRUPTED_NO_HANDOVER'
+              AND c.close_reason = 'ROUTE_INTERRUPTED_NO_HANDOVER')
+          ))
+      )
+    GROUP BY c.claim_id
+    HAVING count(*) = 1
+  ), owned_routes AS MATERIALIZED (
+    SELECT r.route_id, r.route_status, r.authorised_at, b.started_at, b.closed_at
+    FROM public.pickup_routes r JOIN routing_private.bindings b USING (route_id)
+    WHERE p_role = 'NGO' AND r.ngo_user_id = actor AND b.ngo_id = actor
+      AND r.authorised_at IS NOT NULL AND r.route_status IN
+        ('AUTHORISED','IN_PROGRESS','COMPLETED','CANCELLED','STALE','ABANDONED')
+  ), acks AS MATERIALIZED (
+    SELECT x.*, p_role = 'NGO' AS ngo_view,
+      CASE x.counterpart_role WHEN 'DONOR' THEN 'donor' ELSE 'hub admin' END AS who
+    FROM handover_private.subjects() x
+    WHERE (p_role = 'NGO' AND x.ngo_user_id = actor)
+       OR (p_role = 'DONOR' AND x.counterpart_role = 'DONOR' AND x.counterpart_user_id = actor)
+  ), events AS (
+    SELECT 'submitted:' || d.donation_id AS id, 'DONATION_SUBMITTED' AS kind,
+      d.created_at AS at, 'Donation submitted' AS heading, 'Your donation was submitted.' AS body,
+      'donation' AS dest, d.donation_id AS dest_id, false AS action
+    FROM donations d
+    UNION ALL
+    SELECT 'booked:' || r.reservation_id, 'DROP_OFF_BOOKED', r.reserved_at,
+      'Hub drop-off booked', 'A drop-off was booked for your donation.',
+      CASE WHEN r.latest THEN 'dropOffPass' ELSE 'donation' END, r.donation_id, false
+    FROM reservations r
+    UNION ALL
+    SELECT 'received:' || h.receipt_id, 'DONATION_RECEIVED', h.received_at,
+      'Donation received at Hub', 'The Hub recorded receipt of your donation.',
+      CASE WHEN r.latest THEN 'dropOffPass' ELSE 'donation' END, r.donation_id, false
+    FROM reservations r JOIN public.hub_receipts h USING (reservation_id, donation_id, hub_id)
+    UNION ALL
+    SELECT x.prefix || c.claim_id || coalesce(':' || c.donor_target::text, ''), x.kind, x.at,
+      x.heading, x.body, c.target_type, c.target_id, false
+    FROM claims c
+    CROSS JOIN LATERAL (VALUES
+      ('claimed:', CASE p_role WHEN 'DONOR' THEN 'DONATION_CLAIMED' ELSE 'CLAIM_CONFIRMED' END,
+        c.claimed_at, CASE p_role WHEN 'DONOR' THEN 'Donation claimed' ELSE 'Claim confirmed' END,
+        CASE p_role WHEN 'DONOR' THEN 'An NGO claimed your donation.' ELSE 'Your pickup claim was confirmed.' END),
+      ('collected:', CASE p_role WHEN 'DONOR' THEN 'DONATION_COLLECTED' ELSE 'PICKUP_COLLECTED' END,
+        CASE WHEN c.claim_status = 'COMPLETED' THEN c.closed_at END,
+        CASE p_role WHEN 'DONOR' THEN 'Donation collected' ELSE 'Pickup collected' END,
+        CASE p_role WHEN 'DONOR' THEN 'The NGO reported collecting your donation.'
+          ELSE 'You recorded this pickup as collected.' END),
+      ('expired:', 'CLAIM_EXPIRED',
+        CASE WHEN c.claim_status = 'EXPIRED' OR
+          (c.claim_status = 'RELEASED' AND c.close_reason = 'EXPIRED_SAFE_RELEASE') THEN c.closed_at END,
+        'Claim expired', 'The pickup claim was closed because it expired.'),
+      ('released:', 'CLAIM_RELEASED',
+        CASE WHEN c.claim_status = 'RELEASED' AND c.close_reason IS DISTINCT FROM 'EXPIRED_SAFE_RELEASE'
+          THEN c.closed_at END, 'Claim released', 'The pickup claim was released.')
+    ) x(prefix, kind, at, heading, body)
+    WHERE p_role IN ('DONOR', 'NGO') AND x.at IS NOT NULL
+      AND (x.prefix NOT IN ('released:', 'collected:') OR NOT EXISTS (
+        SELECT 1 FROM reconciled_closures r WHERE r.claim_id = c.claim_id
+      ))
+    UNION ALL
+    SELECT 'pickup-started:' || c.claim_id, 'PICKUP_STARTED', s.at, 'Pickup started',
+      'The start of your pickup was recorded.',
+      CASE WHEN managed.route_id IS NOT NULL THEN 'route' ELSE c.target_type END,
+      coalesce(managed.route_id, c.target_id), false
+    FROM claims c
+    LEFT JOIN LATERAL (
+      SELECT r.route_id, i.consumed_at
+      FROM public.pickup_tasks t JOIN routing_private.items i USING (task_id)
+      JOIN owned_routes r USING (route_id)
+      WHERE t.claim_id = c.claim_id AND t.listing_id = c.listing_id
+        AND t.ngo_user_id = actor AND i.consumed_at IS NOT NULL
+      ORDER BY i.consumed_at, r.route_id
+      LIMIT 1
+    ) managed ON true
+    CROSS JOIN LATERAL (
+      SELECT least(
+        (SELECT min(a.occurred_at) FROM public.audit_events a
+         WHERE a.entity_type = 'CLAIM' AND a.entity_id = c.claim_id
+           AND a.event_type = 'START_PICKUP' AND a.outcome = 'SUCCESS'),
+        managed.consumed_at
+      ) AS at
+    ) s
+    WHERE p_role = 'NGO' AND s.at IS NOT NULL
+    UNION ALL
+    SELECT x.prefix || r.route_id, x.kind, x.at, x.heading, x.body, 'route', r.route_id, false
+    FROM owned_routes r
+    CROSS JOIN LATERAL (VALUES
+      ('route-authorized:', 'ROUTE_AUTHORIZED', r.authorised_at, 'Route authorized', 'Your pickup route was authorized.'),
+      ('route-started:', 'ROUTE_STARTED', r.started_at, 'Route started', 'Your pickup route started.'),
+      ('route-closed:', CASE WHEN r.route_status = 'COMPLETED' THEN 'ROUTE_COMPLETED' ELSE 'ROUTE_CLOSED' END,
+        CASE WHEN r.route_status IN ('COMPLETED','CANCELLED','STALE','ABANDONED') THEN r.closed_at END,
+        CASE WHEN r.route_status = 'COMPLETED' THEN 'Route completed' ELSE 'Route closed' END,
+        'Your pickup route was closed.')
+    ) x(prefix, kind, at, heading, body)
+    WHERE x.at IS NOT NULL
+    UNION ALL
+    SELECT 'review:' || c.case_id, 'HANDOVER_REVIEW', c.opened_at, 'Handover review opened',
+      CASE WHEN c.awaiting_statement THEN 'Review the handover details.' ELSE 'A handover review was opened.' END,
+      c.dest, c.dest_id, c.awaiting_statement
+    FROM cases c WHERE p_role <> 'HUB_ADMIN'
+    UNION ALL
+    SELECT 'statement:' || c.case_id || ':' || e.evidence_round, 'HANDOVER_STATEMENT_RECEIVED', min(e.submitted_at),
+      'Handover statement received', 'The other party submitted a handover statement.', c.dest, c.dest_id, false
+    FROM cases c JOIN public.claim_reconciliation_evidence e ON e.case_id = c.case_id
+      AND e.actor_user_id = c.counterpart AND e.actor_user_id <> actor
+    WHERE e.submitted_at >= c.opened_at AND (c.resolved_at IS NULL OR e.submitted_at <= c.resolved_at)
+      AND NOT EXISTS (
+        SELECT 1 FROM terminal_cases t WHERE t.case_id = c.case_id
+          AND t.evidence_round = e.evidence_round
+      )
+    GROUP BY c.case_id, e.evidence_round, c.dest, c.dest_id
+    UNION ALL
+    SELECT 'resolved:' || c.case_id, 'HANDOVER_RESOLVED', c.resolved_at,
+      CASE WHEN c.case_status = 'RESOLVED_COLLECTED'
+        THEN 'Handover resolved — collected' ELSE 'Handover resolved — not collected' END,
+      'The handover review for ' || c.subject_label ||
+        CASE WHEN c.case_status = 'RESOLVED_COLLECTED' THEN ' confirmed collection.'
+          ELSE ' was resolved without collection.' END,
+      c.dest, c.dest_id, false
+    FROM terminal_cases c
+    UNION ALL
+    SELECT 'handover-request:' || k.claim_id, 'HANDOVER_CONFIRMATION_REQUESTED', k.completed_at,
+      'Confirm handover',
+      format('%s reported collecting %s. Please confirm by %s.', k.ngo_name, k.reference,
+        handover_private.myt(k.deadline)),
+      'donation', k.donation_id, k.status = 'AWAITING_CONFIRMATION'
+    FROM acks k WHERE NOT k.ngo_view AND k.status IN ('AWAITING_CONFIRMATION','CONFIRMED','DISPUTED','UNACKNOWLEDGED')
+    UNION ALL
+    SELECT 'handover-answer:' || k.claim_id,
+      CASE WHEN k.handed_over THEN 'HANDOVER_CONFIRMED' ELSE 'HANDOVER_DISPUTED' END, k.acknowledged_at,
+      CASE WHEN k.handed_over THEN 'Handover confirmed' ELSE 'Handover disputed' END,
+      CASE WHEN k.handed_over
+        THEN format('The %s confirmed the handover of %s.', k.who, k.reference)
+        ELSE format('The %s says %s was not handed over (%s). Respond by %s.', k.who, k.reference,
+          handover_private.reason_label(k.reason), handover_private.myt(k.response_deadline)) END,
+      'claim', k.claim_id, k.dispute_state IS NOT DISTINCT FROM 'AWAITING_NGO'
+    FROM acks k WHERE k.ngo_view AND k.acknowledged_at IS NOT NULL
+    UNION ALL
+    SELECT 'handover-response:' || k.claim_id, 'HANDOVER_DISPUTE_RESPONSE', k.ngo_responded_at,
+      'NGO responded to your dispute',
+      CASE WHEN k.ngo_collected
+        THEN format('%s states it collected %s. Both statements stay on record.', k.ngo_name, k.reference)
+        ELSE format('%s confirmed it did not collect %s.', k.ngo_name, k.reference) END,
+      'donation', k.donation_id, false
+    FROM acks k WHERE NOT k.ngo_view AND k.ngo_responded_at IS NOT NULL
+    UNION ALL
+    SELECT 'handover-unacknowledged:' || k.claim_id, 'HANDOVER_UNACKNOWLEDGED', k.deadline,
+      'Handover not confirmed',
+      format('No confirmation was recorded for %s within 24 hours.', k.reference),
+      CASE WHEN k.ngo_view THEN 'claim' ELSE 'donation' END,
+      CASE WHEN k.ngo_view THEN k.claim_id ELSE k.donation_id END, false
+    FROM acks k WHERE k.status = 'UNACKNOWLEDGED'
+    UNION ALL
+    SELECT a.event_key, a.event_type, a.occurred_at, a.title, a.message,
+      CASE WHEN a.donation_id IS NOT NULL THEN 'hubDonation'
+        WHEN a.batch_id IS NOT NULL THEN 'hubBatch' END,
+      coalesce(a.donation_id, a.batch_id), a.needs_action
+    FROM unnest(CASE WHEN p_role = 'HUB_ADMIN' THEN ARRAY[p_hub] ELSE ARRAY[]::uuid[] END) hub(id)
+    CROSS JOIN LATERAL public.get_my_hub_activity(hub.id, 200) a
+    WHERE a.event_type NOT IN ('CLAIM_ENDED', 'BATCH_COLLECTED') OR NOT EXISTS (
+      SELECT 1 FROM reconciled_closures r WHERE a.event_key = 'CLOSED:' || r.claim_id
+    )
+  )
+  SELECT e.id, e.kind, e.at, e.heading, e.body, e.dest,
+    CASE WHEN e.dest IS NOT NULL THEN e.dest_id END, e.action
+  FROM events e
+  WHERE e.at IS NOT NULL AND e.at <= statement_timestamp()
+    AND (p_before_at IS NULL OR e.at < p_before_at
+      OR (e.at = p_before_at AND e.id COLLATE "C" > p_before_id COLLATE "C"))
+  ORDER BY e.at DESC, e.id COLLATE "C"
+  LIMIT greatest(1, least(coalesce(p_limit, 50), 100));
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.get_my_route_geometry(p_route uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  ngo uuid := auth.uid();
+  b routing_private.bindings%rowtype; r public.pickup_routes%rowtype; s routing_private.snapshots%rowtype;
+  depot text; authorized boolean; stored boolean; base jsonb; legs jsonb := '[]'; seq integer := 0;
+  node text; node_task uuid; node_visible boolean; vis boolean; x record; last_collected timestamptz;
+BEGIN
+  IF ngo IS NULL THEN RAISE EXCEPTION 'UNAUTHENTICATED'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ngo_profiles n WHERE n.user_id = ngo AND n.active_flag) THEN
+    RAISE EXCEPTION 'ACTIVE_NGO_ONLY';
+  END IF;
+  SELECT * INTO b FROM routing_private.bindings WHERE route_id = p_route AND ngo_id = ngo;
+  IF NOT FOUND THEN RAISE EXCEPTION 'OWNED_MANAGED_ROUTE_NOT_FOUND'; END IF;
+  SELECT * INTO STRICT r FROM public.pickup_routes WHERE route_id = p_route;
+  -- Same authority as get_my_authorized_route.
+  authorized := b.closed_at IS NULL AND r.ngo_user_id = ngo AND r.vehicle_id = b.vehicle_id
+    AND r.validation_reference = b.candidate_id::text AND r.route_status IN ('AUTHORISED','IN_PROGRESS')
+    AND EXISTS (SELECT 1 FROM routing_private.candidates c JOIN routing_private.validations v USING (candidate_id)
+                  JOIN routing_private.snapshots sn USING (snapshot_id)
+                 WHERE c.candidate_id = b.candidate_id AND v.candidate_digest = c.digest AND r.matrix_id = sn.matrix_id::text);
+  SELECT sn.* INTO STRICT s FROM routing_private.candidates c JOIN routing_private.snapshots sn USING (snapshot_id)
+   WHERE c.candidate_id = b.candidate_id;
+  base := jsonb_build_object('contract', 'geolock.route-geometry.v1', 'ngo_id', ngo, 'route_id', p_route,
+    'candidate_id', b.candidate_id, 'snapshot_id', s.snapshot_id, 'vehicle_id', b.vehicle_id, 'server_now', clock_timestamp());
+  IF NOT authorized THEN
+    RETURN base || jsonb_build_object('geometry_status', 'HIDDEN', 'legs', '[]'::jsonb);
+  END IF;
+  stored := EXISTS (SELECT 1 FROM routing_private.matrix_arc_paths WHERE matrix_id = s.matrix_id);
+  SELECT v.depot_road_node_id INTO depot FROM public.vehicles v WHERE v.vehicle_id = b.vehicle_id;
+
+  -- Travelled.
+  node := depot; node_task := NULL; node_visible := true;
+  FOR x IN SELECT i.task_id, t.pickup_road_node_id AS node, t.claim_id, t.ngo_user_id
+             FROM routing_private.items i JOIN public.pickup_tasks t USING (task_id)
+            WHERE i.route_id = p_route AND i.collected_at IS NOT NULL
+            ORDER BY i.collected_at, i.ordinal LOOP
+    vis := x.ngo_user_id = ngo AND routing_private.coord_location_allowed(x.claim_id);
+    seq := seq + 1;
+    legs := legs || routing_private.geometry_leg(s.matrix_id, node, x.node, node_visible AND vis, 'TRAVELLED', seq, node_task, x.task_id);
+    node := x.node; node_task := x.task_id; node_visible := vis;
+  END LOOP;
+  SELECT max(collected_at) INTO last_collected FROM routing_private.items WHERE route_id = p_route;
+  IF routing_private.coord_checkpoint(p_route) > coalesce(last_collected, '-infinity') THEN
+    IF node_task IS NOT NULL THEN
+      seq := seq + 1;
+      legs := legs || routing_private.geometry_leg(s.matrix_id, node, depot, node_visible, 'TRAVELLED', seq, node_task, NULL);
+    END IF;
+    node := depot; node_task := NULL; node_visible := true;
+  ELSE
+    -- Remaining origin, as project_remaining: last collected stop by ordinal.
+    SELECT i.task_id, t.pickup_road_node_id, t.ngo_user_id = ngo AND routing_private.coord_location_allowed(t.claim_id)
+      INTO node_task, node, node_visible
+      FROM routing_private.items i JOIN public.pickup_tasks t USING (task_id)
+     WHERE i.route_id = p_route AND i.collected_at IS NOT NULL ORDER BY i.ordinal DESC LIMIT 1;
+    IF NOT FOUND THEN node := depot; node_task := NULL; node_visible := true; END IF;
+  END IF;
+
+  -- Remaining.
+  FOR x IN SELECT i.task_id, t.pickup_road_node_id AS node, t.claim_id, t.ngo_user_id
+             FROM routing_private.items i JOIN public.pickup_tasks t USING (task_id)
+            WHERE i.route_id = p_route AND i.released_at IS NULL AND i.collected_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM routing_private.deferred_stops d
+                               WHERE d.route_id = i.route_id AND d.task_id = i.task_id AND d.status = 'DEFERRED')
+            ORDER BY i.ordinal LOOP
+    vis := x.ngo_user_id = ngo AND routing_private.coord_location_allowed(x.claim_id);
+    seq := seq + 1;
+    legs := legs || routing_private.geometry_leg(s.matrix_id, node, x.node, node_visible AND vis, 'REMAINING', seq, node_task, x.task_id);
+    node := x.node; node_task := x.task_id; node_visible := vis;
+  END LOOP;
+  IF node_task IS NOT NULL THEN
+    seq := seq + 1;
+    legs := legs || routing_private.geometry_leg(s.matrix_id, node, depot, node_visible, 'RETURN', seq, node_task, NULL);
+  END IF;
+
+  RETURN base || jsonb_build_object('geometry_status', routing_private.geometry_status(legs, stored),
+    'depot_road_node_id', depot, 'legs', legs);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.report_my_unsuccessful_pickup(p_claim uuid, p_reason text, p_request uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  ngo uuid := auth.uid();
+  actor text := 'user:'||auth.uid();
+  payload jsonb := jsonb_build_object('claim',p_claim,'reason',p_reason);
+  prior jsonb; result jsonb; decision jsonb;
+  rid uuid; b routing_private.bindings%rowtype; i routing_private.items%rowtype;
+  t public.pickup_tasks%rowtype; c public.donation_claims%rowtype; le public.claim_leases%rowtype;
+  l public.listings%rowtype; r public.pickup_routes%rowtype; obs jsonb; counterpart uuid; v_case uuid;
+BEGIN
+  IF ngo IS NULL THEN RAISE EXCEPTION 'UNAUTHENTICATED'; END IF;
+  IF p_claim IS NULL OR p_request IS NULL THEN RAISE EXCEPTION 'CLAIM_AND_REQUEST_REQUIRED'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.user_profiles WHERE user_id=ngo AND role='NGO') THEN
+    RAISE EXCEPTION 'NGO_ROLE_REQUIRED';
+  END IF;
+  -- Idempotency: the same actor and request replays its first result; the same request
+  -- with a different claim or reason is a conflict.
+  prior := resolution_private.receipt(actor,p_request,'UNSUCCESSFUL_PICKUP_REPORT',payload);
+  IF prior IS NOT NULL THEN RETURN prior; END IF;
+  IF p_reason IS NULL OR p_reason NOT IN ('SOURCE_UNAVAILABLE','ITEMS_NOT_READY','HANDOVER_REFUSED','OTHER') THEN
+    RAISE EXCEPTION 'UNSUCCESSFUL_PICKUP_REASON_REQUIRED';
+  END IF;
+
+  SELECT i2.route_id INTO rid FROM routing_private.items i2 JOIN public.pickup_tasks t2 USING(task_id)
+   WHERE t2.claim_id=p_claim AND i2.released_at IS NULL;
+  IF rid IS NULL OR NOT EXISTS (SELECT 1 FROM routing_private.bindings WHERE route_id=rid AND ngo_id=ngo) THEN
+    RAISE EXCEPTION 'CURRENT_DISPATCHED_PICKUP_REQUIRED';
+  END IF;
+  -- Managed lock order: NGO, all route sources (claims, leases, listings, donations,
+  -- inventory, hubs), vehicle, route, tasks, binding. Same as complete_pickup.
+  b := routing_private.lock_route(rid,true);
+
+  SELECT * INTO STRICT r FROM public.pickup_routes WHERE route_id=rid;
+  SELECT * INTO STRICT t FROM public.pickup_tasks WHERE claim_id=p_claim;
+  SELECT * INTO i FROM routing_private.items WHERE route_id=rid AND task_id=t.task_id;
+  SELECT * INTO STRICT c FROM public.donation_claims WHERE claim_id=p_claim;
+  SELECT * INTO STRICT le FROM public.claim_leases WHERE claim_id=p_claim;
+  SELECT * INTO STRICT l FROM public.listings WHERE listing_id=c.listing_id;
+
+  -- Route authority (same as the route read) on an open, started route.
+  IF b.ngo_id IS DISTINCT FROM ngo OR b.closed_at IS NOT NULL OR b.started_at IS NULL
+  OR r.ngo_user_id IS DISTINCT FROM ngo OR r.route_status<>'IN_PROGRESS' OR r.vehicle_id IS DISTINCT FROM b.vehicle_id
+  OR r.validation_reference IS DISTINCT FROM b.candidate_id::text
+  OR NOT EXISTS (SELECT 1 FROM routing_private.candidates cd JOIN routing_private.validations v USING(candidate_id)
+                  JOIN routing_private.snapshots sn USING(snapshot_id)
+                 WHERE cd.candidate_id=b.candidate_id AND v.candidate_digest=cd.digest AND r.matrix_id=sn.matrix_id::text)
+  OR EXISTS (SELECT 1 FROM resolution_private.cases rc WHERE rc.route_id=rid AND rc.status IN ('AWAITING_EVIDENCE','MANUAL_REVIEW')) THEN
+    RAISE EXCEPTION 'OWNED_STARTED_ROUTE_REQUIRED';
+  END IF;
+  -- The route's current, and only, dispatched stop.
+  IF i.task_id IS NULL OR i.released_at IS NOT NULL OR i.collected_at IS NOT NULL
+  OR i.consumed_at IS NULL OR i.dispatch_xid IS NULL OR i.complete_xid IS NOT NULL
+  OR t.task_status<>'DISPATCHED' OR t.ngo_user_id IS DISTINCT FROM ngo
+  OR (SELECT count(*) FROM routing_private.items x JOIN public.pickup_tasks y USING(task_id)
+       WHERE x.route_id=rid AND y.task_status='DISPATCHED')<>1
+  OR EXISTS (SELECT 1 FROM routing_private.deferred_stops d WHERE d.route_id=rid AND d.task_id=t.task_id)
+  OR routing_private.is_detached(rid,t.task_id) THEN
+    RAISE EXCEPTION 'CURRENT_DISPATCHED_PICKUP_REQUIRED';
+  END IF;
+  -- Claim authority: still the NGO's active, unexpired claim; nothing recorded as collected.
+  IF c.ngo_user_id IS DISTINCT FROM ngo OR c.claim_status<>'ACTIVE'
+  OR le.lease_status<>'ACTIVE' OR le.expires_at<=clock_timestamp()
+  OR l.listing_status<>'CLAIMED' OR l.listing_id IS DISTINCT FROM t.listing_id THEN
+    RAISE EXCEPTION 'ACTIVE_CLAIM_REQUIRED';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.claim_reconciliation_cases WHERE claim_id=p_claim) THEN
+    RAISE EXCEPTION 'RECONCILIATION_CASE_EXISTS';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.audit_events a WHERE a.claim_id=p_claim AND a.outcome='SUCCESS'
+             AND (a.event_type='COMPLETE_PICKUP' OR a.resulting_state IN ('COLLECTED','COMPLETED'))) THEN
+    RAISE EXCEPTION 'RECORDED_COLLECTION_EXISTS';
+  END IF;
+  -- Custody: every source donation is in flight to this claim, hub batch intact.
+  obs := routing_private.observe_task(t.task_id);
+  IF obs IS NULL OR coalesce(jsonb_array_length(obs->'donations'),0)=0
+  OR EXISTS (SELECT 1 FROM jsonb_array_elements(obs->'donations') d WHERE d->>'donation_status' IS DISTINCT FROM 'PICKUP_IN_PROGRESS') THEN
+    RAISE EXCEPTION 'SOURCE_CUSTODY_CONFLICT';
+  END IF;
+  IF l.source_type='HUB_BATCH' AND (
+       NOT EXISTS (SELECT 1 FROM public.hub_batch_members WHERE batch_id=l.batch_id AND membership_status='ACTIVE')
+    OR EXISTS (SELECT 1 FROM public.hub_batch_members m LEFT JOIN public.hub_inventory hi USING(donation_id)
+               WHERE m.batch_id=l.batch_id AND m.membership_status='ACTIVE' AND hi.inventory_status IS DISTINCT FROM 'BATCHED')) THEN
+    RAISE EXCEPTION 'BATCH_CUSTODY_CONFLICT';
+  END IF;
+  -- A real counterpart (donor or hub admin) must exist to answer.
+  counterpart := routing_private.coord_counterpart(p_claim);
+  IF counterpart IS NULL OR counterpart=ngo OR NOT EXISTS (
+       SELECT 1 FROM public.user_profiles u WHERE u.user_id=counterpart
+          AND u.role=CASE WHEN l.source_type='DIRECT_DONATION' THEN 'DONOR' ELSE 'HUB_ADMIN' END) THEN
+    RAISE EXCEPTION 'SOURCE_PARTICIPANT_REQUIRED';
+  END IF;
+
+  -- Open early reconciliation. Nothing is released here.
+  UPDATE public.donation_claims SET claim_status='RECONCILIATION_REQUIRED' WHERE claim_id=p_claim;
+  UPDATE public.claim_leases SET lease_status='RECONCILIATION_REQUIRED' WHERE claim_id=p_claim;
+  INSERT INTO public.claim_reconciliation_cases(claim_id,listing_id,donation_id,source_type,case_status,
+    origin,report_reason,reported_by,reported_at)
+  VALUES (p_claim,l.listing_id,l.donation_id,l.source_type,'OPEN',
+    'NGO_REPORTED_NO_HANDOVER',p_reason,ngo,clock_timestamp())
+  RETURNING claim_reconciliation_cases.case_id INTO v_case;
+  INSERT INTO public.claim_reconciliation_evidence(request_id,case_id,actor_user_id,handover_confirmed,evidence_round)
+  VALUES (p_request,v_case,ngo,false,1);
+  decision := routing_private.coord_decide(p_claim,p_request);  -- one statement: AWAITING_COUNTERPART
+  UPDATE public.claim_reconciliation_evidence SET response=decision WHERE request_id=p_request;
+  UPDATE public.claim_reconciliation_cases SET evidence_version=evidence_version+1 WHERE claim_reconciliation_cases.case_id=v_case;
+
+  INSERT INTO public.audit_events(actor_user_id,actor_role,entity_type,entity_id,event_type,request_id,claim_id,lease_id,
+    previous_state,requested_state,resulting_state,reason_code,outcome,details)
+  VALUES (ngo,'NGO','CLAIM',p_claim,'REPORT_UNSUCCESSFUL_PICKUP',p_request,p_claim,le.lease_id,
+    'ACTIVE','RECONCILIATION_REQUIRED','RECONCILIATION_REQUIRED',p_reason,'SUCCESS',
+    jsonb_build_object('route_id',rid,'task_id',t.task_id,'case_id',v_case,'source_type',l.source_type,
+      'donation_id',l.donation_id,'batch_id',l.batch_id,'released',false,'handover_confirmed',false));
+  INSERT INTO public.audit_events(actor_user_id,actor_role,entity_type,entity_id,event_type,claim_id,request_id,outcome,details)
+  VALUES (ngo,'NGO','CLAIM',p_claim,'CLAIM_RECONCILIATION_EVIDENCE',p_claim,p_request,'SUCCESS',
+    jsonb_build_object('handover_confirmed',false,'evidence_round',1,'origin','NGO_REPORTED_NO_HANDOVER'));
+
+  result := jsonb_build_object('contract','geolock.unsuccessful-pickup-report.v1','outcome','REPORTED',
+    'claim_id',p_claim,'case_id',v_case,'route_id',rid,'task_id',t.task_id,'reason',p_reason,
+    'case_status','OPEN','evidence_round',1,'decision',decision->>'outcome','released',false);
+  RETURN resolution_private.save_receipt(actor,p_request,'UNSUCCESSFUL_PICKUP_REPORT',payload,result);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.respond_to_my_handover_dispute(p_claim uuid, p_collected boolean, p_note text, p_request uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  uid uuid := auth.uid();
+  actor text := 'user:' || auth.uid();
+  note text := nullif(btrim(p_note), '');
+  payload jsonb := jsonb_build_object('claim', p_claim, 'collected', p_collected, 'note', nullif(btrim(p_note), ''));
+  prior jsonb; result jsonb; s record; v_at timestamptz := clock_timestamp();
+BEGIN
+  IF uid IS NULL THEN RAISE EXCEPTION 'UNAUTHENTICATED'; END IF;
+  IF p_claim IS NULL OR p_collected IS NULL OR p_request IS NULL THEN
+    RAISE EXCEPTION 'CLAIM_ANSWER_AND_REQUEST_REQUIRED';
+  END IF;
+  prior := resolution_private.receipt(actor, p_request, 'HANDOVER_DISPUTE_RESPONSE', payload);
+  IF prior IS NOT NULL THEN RETURN prior; END IF;
+  IF char_length(note) > 280 THEN RAISE EXCEPTION 'HANDOVER_NOTE_TOO_LONG'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('handover-ack:' || p_claim::text, 0));
+  SELECT * INTO s FROM handover_private.subjects() x WHERE x.claim_id = p_claim;
+  IF s.claim_id IS NULL OR s.ngo_user_id IS DISTINCT FROM uid OR NOT EXISTS (
+       SELECT 1 FROM public.user_profiles u WHERE u.user_id = uid AND u.role = 'NGO') THEN
+    RAISE EXCEPTION 'HANDOVER_DISPUTE_FORBIDDEN';
+  END IF;
+  IF s.status <> 'DISPUTED' THEN RAISE EXCEPTION 'HANDOVER_DISPUTE_NOT_FOUND'; END IF;
+  IF s.dispute_state IN ('NGO_MAINTAINS','NGO_WITHDREW') THEN RAISE EXCEPTION 'HANDOVER_DISPUTE_ALREADY_ANSWERED'; END IF;
+  IF s.dispute_state <> 'AWAITING_NGO' OR v_at >= s.response_deadline THEN
+    RAISE EXCEPTION 'HANDOVER_DISPUTE_WINDOW_CLOSED';
+  END IF;
+  UPDATE public.handover_acknowledgements
+     SET ngo_user_id = uid, ngo_collected = p_collected, ngo_note = note,
+         ngo_request_id = p_request, ngo_responded_at = v_at
+   WHERE handover_acknowledgements.claim_id = p_claim;
+  INSERT INTO public.audit_events(actor_user_id, actor_role, entity_type, entity_id, event_type, request_id,
+    claim_id, outcome, details)
+  VALUES (uid, 'NGO', 'CLAIM', p_claim, 'HANDOVER_DISPUTE_RESPONSE', p_request, p_claim, 'SUCCESS',
+    jsonb_build_object('ngo_collected', p_collected, 'reference', s.reference, 'custody_changed', false));
+  result := jsonb_build_object('contract', 'geolock.handover-dispute-response.v1',
+    'outcome', CASE WHEN p_collected THEN 'NGO_MAINTAINS' ELSE 'NGO_WITHDREW' END,
+    'claim_id', p_claim, 'reference', s.reference, 'ngo_collected', p_collected,
+    'responded_at', v_at, 'custody_changed', false);
+  RETURN resolution_private.save_receipt(actor, p_request, 'HANDOVER_DISPUTE_RESPONSE', payload, result);
+END $function$;
+
+CREATE OR REPLACE FUNCTION public.store_routing_matrix_paths(p_matrix uuid, p_paths jsonb)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+  m routing_private.matrices%rowtype;
+  g routing_private.graphs%rowtype;
+  snap text; n integer; a jsonb; fr text; tt text; i integer; j integer;
+  edges integer[]; chk record; existing jsonb; incoming jsonb;
+  arcs routing_private.matrix_arc_paths[] := '{}';
+BEGIN
+  PERFORM routing_private.worker('geolock_graph_worker');
+  IF p_matrix IS NULL OR jsonb_typeof(p_paths) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'INVALID_ROUTE_PATHS';
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('routing-matrix-paths:'||p_matrix::text, 0));
+  SELECT * INTO m FROM routing_private.matrices WHERE matrix_id = p_matrix;
+  IF NOT FOUND THEN RAISE EXCEPTION 'MATRIX_NOT_FOUND'; END IF;
+  SELECT * INTO STRICT g FROM routing_private.graphs WHERE graph_id = m.graph_id;
+  snap := m.body->>'network_snapshot_id';
+  IF snap IS NULL OR snap IS DISTINCT FROM g.coverage_snapshot THEN
+    RAISE EXCEPTION 'ROUTE_PATH_GRAPH_MISMATCH';
+  END IF;
+  n := jsonb_array_length(m.body->'node_order');
+  IF jsonb_array_length(p_paths) <> n*(n-1) THEN RAISE EXCEPTION 'ROUTE_PATH_COVERAGE'; END IF;
+
+  -- Shape: [from_node, to_node, [edge_id, ...]] with positive 32-bit integer edge IDs.
+  FOR a IN SELECT value FROM jsonb_array_elements(p_paths) LOOP
+    IF jsonb_typeof(a) IS DISTINCT FROM 'array' OR jsonb_array_length(a) <> 3
+    OR jsonb_typeof(a->0) <> 'string' OR jsonb_typeof(a->1) <> 'string' OR jsonb_typeof(a->2) <> 'array'
+    OR jsonb_array_length(a->2) NOT BETWEEN 1 AND 20000
+    OR EXISTS (SELECT 1 FROM jsonb_array_elements(a->2) v
+                WHERE jsonb_typeof(v) <> 'number' OR v::text !~ '^[1-9][0-9]{0,9}$' OR v::text::numeric > 2147483647) THEN
+      RAISE EXCEPTION 'INVALID_ROUTE_PATHS';
+    END IF;
+  END LOOP;
+  -- Exact coverage: every ordered pair of distinct matrix nodes exactly once.
+  IF (SELECT count(DISTINCT (x->>0, x->>1)) FROM jsonb_array_elements(p_paths) x) <> n*(n-1)
+  OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_paths) x
+              WHERE x->>0 = x->>1
+                 OR NOT (m.body->'node_order') ? (x->>0)
+                 OR NOT (m.body->'node_order') ? (x->>1)) THEN
+    RAISE EXCEPTION 'ROUTE_PATH_COVERAGE';
+  END IF;
+
+  -- Idempotent: the identical set returns its size; anything else conflicts.
+  incoming := (SELECT jsonb_agg(jsonb_build_array(x->>0, x->>1, x->2) ORDER BY x->>0, x->>1) FROM jsonb_array_elements(p_paths) x);
+  IF EXISTS (SELECT 1 FROM routing_private.matrix_arc_paths WHERE matrix_id = p_matrix) THEN
+    existing := (SELECT jsonb_agg(jsonb_build_array(from_node, to_node, to_jsonb(edge_ids)) ORDER BY from_node, to_node)
+                   FROM routing_private.matrix_arc_paths WHERE matrix_id = p_matrix);
+    IF existing IS DISTINCT FROM incoming THEN RAISE EXCEPTION 'REQUEST_CONFLICT'; END IF;
+    RETURN n*(n-1);
+  END IF;
+
+  FOR a IN SELECT value FROM jsonb_array_elements(incoming) LOOP
+    fr := a->>0; tt := a->>1;
+    edges := ARRAY(SELECT v::text::integer FROM jsonb_array_elements(a->2) WITH ORDINALITY AS e(v, k) ORDER BY k);
+    SELECT ordinality::integer-1 INTO i FROM jsonb_array_elements_text(m.body->'node_order') WITH ORDINALITY WHERE value = fr;
+    SELECT ordinality::integer-1 INTO j FROM jsonb_array_elements_text(m.body->'node_order') WITH ORDINALITY WHERE value = tt;
+    IF m.body->'arc_status'->i->>j IS DISTINCT FROM 'AVAILABLE' THEN RAISE EXCEPTION 'ROUTE_PATH_REJECTED'; END IF;
+    SELECT * INTO chk FROM routing_private.arc_path_check(edges, fr, tt, snap);
+    IF chk.ok IS NOT TRUE
+    OR chk.km IS DISTINCT FROM (m.body->'distance_km'->i->>j)::numeric
+    OR chk.minutes IS DISTINCT FROM (m.body->'travel_minutes'->i->>j)::numeric THEN
+      RAISE EXCEPTION 'ROUTE_PATH_REJECTED';
+    END IF;
+    arcs := arcs || ROW(p_matrix, fr, tt, edges, chk.km, chk.minutes, chk.digest, snap, clock_timestamp())::routing_private.matrix_arc_paths;
+  END LOOP;
+  INSERT INTO routing_private.matrix_arc_paths SELECT * FROM unnest(arcs);
+  RETURN n*(n-1);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.arc_path_check(p_edges integer[], p_from text, p_to text, p_snapshot text)
+ RETURNS TABLE(ok boolean, km numeric, minutes numeric, digest text)
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+  WITH p AS (
+    SELECT x.ord, x.edge_id, e.source_node, e.target_node,
+           e.road_km::numeric AS km, e.travel_minutes::numeric AS mins,
+           lag(e.target_node) OVER (ORDER BY x.ord) AS prev_target,
+           (SELECT count(*) FROM public.road_network_edges d WHERE d.edge_id = x.edge_id) AS copies
+      FROM unnest(p_edges) WITH ORDINALITY AS x(edge_id, ord)
+      LEFT JOIN public.road_network_edges e ON e.edge_id = x.edge_id
+  )
+  SELECT coalesce(
+           cardinality(p_edges) BETWEEN 1 AND 20000
+           AND count(*) = cardinality(p_edges)
+           AND bool_and(p.copies = 1)
+           AND bool_and(p.ord = 1 OR p.source_node = p.prev_target)
+           AND max(p.source_node) FILTER (WHERE p.ord = 1) = fleet_private.road_node_key(p_from)
+           AND max(p.target_node) FILTER (WHERE p.ord = cardinality(p_edges)) = fleet_private.road_node_key(p_to)
+           AND bool_and(EXISTS (SELECT 1 FROM public.road_network_nodes n
+                                 WHERE n.osm_node_id = p.target_node AND n.network_snapshot_id = p_snapshot AND n.active_flag))
+           AND EXISTS (SELECT 1 FROM public.road_network_nodes n
+                        WHERE n.osm_node_id = fleet_private.road_node_key(p_from) AND n.network_snapshot_id = p_snapshot AND n.active_flag),
+           false),
+         sum(p.km), sum(p.mins),
+         md5(string_agg(concat_ws(':', p.edge_id, p.source_node, p.target_node, p.km, p.mins), ',' ORDER BY p.ord))
+    FROM p
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.claim_pickup_window(p_listing uuid, p_at timestamp with time zone)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+ SET "TimeZone" TO 'UTC'
+ SET extra_float_digits TO '0'
+AS $function$
+-- Early claim feasibility (not a route guarantee). With the active (newest) routing
+-- policy, can a permitted pickup of this listing finish before the lease a claim made at
+-- p_at would receive expires? Reuses routing_private.task_window (donation availability,
+-- listing expiry, service minutes, routing policy v3 pickup hours via
+-- permitted_pickup_interval) with the planning horizon replaced by the claim lease, and
+-- the per-task lease rule of routing_private.admissible: the earliest service completion
+-- plus the dispatch margin must be strictly before lease expiry. Missing policy, lease
+-- configuration or hub hours fail closed.
+DECLARE
+ l public.listings%rowtype; pol jsonb; pol_id uuid; mins integer; hub jsonb; p jsonb; w jsonb;
+ service numeric; margin numeric; lease_end timestamptz; ok boolean;
+BEGIN
+ IF p_at IS NULL THEN RAISE EXCEPTION 'CLAIM_WINDOW_TIME_REQUIRED'; END IF;
+ SELECT * INTO l FROM public.listings WHERE listing_id=p_listing;
+ IF NOT FOUND THEN
+  RETURN jsonb_build_object('feasible',false,'reason','LISTING_NOT_FOUND');
+ END IF;
+ SELECT policy_id,body INTO pol_id,pol FROM routing_private.policies ORDER BY created_at DESC,policy_id LIMIT 1;
+ SELECT claim_lease_minutes INTO mins FROM public.coordination_config WHERE singleton;
+ margin:=(pol->>'dispatch_margin_minutes')::numeric;
+ IF pol IS NULL OR mins IS NULL OR mins<=0 OR margin IS NULL OR margin<0
+    OR (pol->>'direct_service_minutes') IS NULL OR (pol->>'hub_service_minutes') IS NULL THEN
+  RETURN jsonb_build_object('feasible',false,'reason','PICKUP_WINDOW_UNAVAILABLE',
+    'detail','ROUTING_POLICY_OR_LEASE_NOT_CONFIGURED','source_type',l.source_type);
+ END IF;
+ IF l.source_type='HUB_BATCH' THEN
+  -- Latest committed hours: FOR SHARE waits for an in-flight hours update
+  -- (set_my_hub_service_rules holds the hub row FOR UPDATE) and blocks a new one
+  -- until this claim commits. Hubs are always locked after donations (claim_listing,
+  -- cancel_donation, confirm_hub_receipt, publish_whole_donation_batch), so this
+  -- keeps the existing lock order.
+  SELECT jsonb_build_object('hub_id',h.hub_id,'active_flag',h.active_flag,
+           'operating_hours',h.operating_hours)
+    INTO hub
+    FROM public.hub_batches b JOIN public.community_hubs h ON h.hub_id=b.hub_id
+   WHERE b.batch_id=l.batch_id
+   FOR SHARE OF h;
+ END IF;
+ -- Same listing/donation/hub fields routing_private.observe_task gives task_window.
+ p:=jsonb_build_object('listing',to_jsonb(l),'hub',hub,
+   'donations',(SELECT coalesce(jsonb_agg(jsonb_build_object('donation_id',d.donation_id,
+       'availability_start',d.availability_start,'availability_end',d.availability_end)
+       ORDER BY d.donation_id),'[]')
+     FROM public.donations d
+    WHERE d.donation_id=l.donation_id OR d.donation_id IN(SELECT donation_id
+      FROM public.hub_batch_members WHERE batch_id=l.batch_id AND membership_status='ACTIVE')));
+ lease_end:=p_at+make_interval(mins=>mins);
+ w:=routing_private.task_window(p,p_at,pol||jsonb_build_object('horizon_minutes',mins));
+ service:=(w->>'service')::numeric;
+ ok:=service IS NOT NULL
+  AND (w->>'end')::timestamptz>=(w->>'start')::timestamptz+make_interval(secs=>(service*60)::double precision)
+  AND lease_end>(w->>'start')::timestamptz+make_interval(secs=>((service+margin)*60)::double precision);
+ RETURN jsonb_build_object('feasible',coalesce(ok,false),
+   'reason',CASE WHEN coalesce(ok,false) THEN NULL ELSE 'PICKUP_WINDOW_UNAVAILABLE' END,
+   'source_type',l.source_type,'policy_id',pol_id,'checked_at',p_at,
+   'lease_expires_at',lease_end,'pickup_window',w);
+END $function$;
+
+CREATE OR REPLACE FUNCTION routing_private.dispatch_untouched(p_obs jsonb, p_dispatch xid8)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+ SET "TimeZone" TO 'UTC'
+ SET extra_float_digits TO '0'
+AS $function$
+-- True only when every donation of the observed stop still is the row version that
+-- the dispatch transaction wrote: its xmin equals the (32-bit) transaction id saved
+-- in routing_private.items.dispatch_xid by authorize_and_start_my_route / start_pickup.
+-- A later UPDATE of the donation (any column, including a timestamp-only update)
+-- creates a new row version with a different xmin, so the dispatch normalisation is
+-- then not applied and the stop stays SOURCE_STALE. Row locks do not change xmin.
+-- Missing dispatch id, missing donations or an unknown donation: false (fail closed).
+ SELECT p_dispatch IS NOT NULL
+   AND jsonb_typeof(p_obs->'donations')='array'
+   AND jsonb_array_length(p_obs->'donations')>0
+   AND NOT EXISTS(
+     SELECT 1 FROM jsonb_array_elements(p_obs->'donations') o(v)
+     LEFT JOIN public.donations d ON d.donation_id=(o.v->>'donation_id')::uuid
+     WHERE d.donation_id IS NULL
+        OR d.xmin::text IS DISTINCT FROM ((p_dispatch::text::numeric % 4294967296)::bigint)::text)
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.dispatched_observation(p_obs jsonb, p_snap jsonb)
+ RETURNS jsonb
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+ SET "TimeZone" TO 'UTC'
+ SET extra_float_digits TO '0'
+AS $function$
+-- The observation a dispatched stop is expected to have, expressed in the terms of
+-- its planning snapshot: for each donation that made exactly the dispatch
+-- transition (planned CLAIMED, now PICKUP_IN_PROGRESS, same donation_id) the
+-- planned donation_status and updated_at are put back. Nothing else is touched, so
+-- any other change (weight, location, availability, membership, listing, claim,
+-- lease, batch, hub, inventory) still changes the digest. Only applies while the
+-- task is DISPATCHED; otherwise the observation is returned unchanged.
+ SELECT CASE WHEN p_snap IS NULL OR p_obs->'task'->>'task_status' IS DISTINCT FROM 'DISPATCHED'
+               OR jsonb_typeof(p_obs->'donations') IS DISTINCT FROM 'array'
+   THEN p_obs
+   ELSE jsonb_set(p_obs,'{donations}',(
+     SELECT coalesce(jsonb_agg(CASE
+       WHEN sd.v IS NOT NULL AND sd.v->>'donation_status'='CLAIMED' AND cd.v->>'donation_status'='PICKUP_IN_PROGRESS'
+       THEN cd.v||jsonb_build_object('donation_status',sd.v->'donation_status','updated_at',sd.v->'updated_at')
+       ELSE cd.v END ORDER BY cd.n),'[]'::jsonb)
+     FROM jsonb_array_elements(p_obs->'donations') WITH ORDINALITY cd(v,n)
+     LEFT JOIN LATERAL (SELECT x.v FROM jsonb_array_elements(p_snap->'donations') x(v)
+       WHERE x.v->>'donation_id'=cd.v->>'donation_id' LIMIT 1) sd ON true))
+ END
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.fence_expired_routing_candidate()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE horizon_end timestamptz;
+BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended('routing-snapshot-submission:' || NEW.snapshot_id::text, 0));
+ SELECT routing_private.planning_horizon_end(s.cutoff, s.body) INTO horizon_end
+ FROM routing_private.snapshots s WHERE s.snapshot_id = NEW.snapshot_id AND s.sealed_at IS NOT NULL;
+ IF NOT FOUND OR horizon_end IS NULL THEN RAISE EXCEPTION 'SEALED_SNAPSHOT_REQUIRED'; END IF;
+ IF clock_timestamp() >= horizon_end THEN RAISE EXCEPTION 'SNAPSHOT_EXPIRED'; END IF;
+ RETURN NEW;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.geometry_leg(p_matrix uuid, p_from text, p_to text, p_visible boolean, p_kind text, p_seq integer, p_from_task uuid, p_to_task uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE a routing_private.matrix_arc_paths%rowtype; chk record; pts jsonb; base jsonb;
+BEGIN
+  base := jsonb_build_object('seq', p_seq, 'kind', p_kind, 'from_task_id', p_from_task, 'to_task_id', p_to_task);
+  IF p_visible IS NOT TRUE THEN RETURN base || '{"status":"HIDDEN"}'; END IF;
+  IF p_from IS NULL OR p_to IS NULL THEN RETURN base || '{"status":"UNAVAILABLE"}'; END IF;
+  IF p_from = p_to THEN RETURN base || '{"status":"SAME_LOCATION"}'; END IF;
+  SELECT * INTO a FROM routing_private.matrix_arc_paths WHERE matrix_id = p_matrix AND from_node = p_from AND to_node = p_to;
+  IF NOT FOUND OR a.network_snapshot_id IS DISTINCT FROM public.geolock_active_road_snapshot() THEN
+    RETURN base || '{"status":"UNAVAILABLE"}';
+  END IF;
+  SELECT * INTO chk FROM routing_private.arc_path_check(a.edge_ids, p_from, p_to, a.network_snapshot_id);
+  IF chk.ok IS NOT TRUE OR chk.digest IS DISTINCT FROM a.edges_digest
+  OR chk.km IS DISTINCT FROM a.distance_km OR chk.minutes IS DISTINCT FROM a.travel_minutes THEN
+    RETURN base || '{"status":"UNAVAILABLE"}';
+  END IF;
+  SELECT jsonb_agg(jsonb_build_array(trim_scale(round(n.latitude::numeric, 6)), trim_scale(round(n.longitude::numeric, 6))) ORDER BY p.k) INTO pts
+    FROM (SELECT 0::bigint AS k, fleet_private.road_node_key(p_from) AS node
+          UNION ALL
+          SELECT x.k, e.target_node FROM unnest(a.edge_ids) WITH ORDINALITY AS x(edge_id, k)
+            JOIN public.road_network_edges e ON e.edge_id = x.edge_id) p
+    JOIN public.road_network_nodes n ON n.osm_node_id = p.node;
+  IF jsonb_array_length(pts) <> cardinality(a.edge_ids) + 1 THEN RETURN base || '{"status":"UNAVAILABLE"}'; END IF;
+  RETURN base || jsonb_build_object('status', 'VERIFIED', 'distance_km', a.distance_km,
+                                    'travel_minutes', a.travel_minutes, 'points', pts);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.geometry_status(p_legs jsonb, p_stored boolean)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+  SELECT CASE
+    WHEN NOT p_stored THEN 'UNAVAILABLE'
+    WHEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_legs) l WHERE l->>'status' NOT IN ('VERIFIED','SAME_LOCATION')) THEN 'VERIFIED'
+    WHEN EXISTS (SELECT 1 FROM jsonb_array_elements(p_legs) l WHERE l->>'status' = 'VERIFIED') THEN 'PARTIAL'
+    WHEN EXISTS (SELECT 1 FROM jsonb_array_elements(p_legs) l WHERE l->>'status' = 'HIDDEN') THEN 'HIDDEN'
+    ELSE 'UNAVAILABLE' END
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.guard_reconciliation_report()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+BEGIN
+  IF ROW(NEW.origin,NEW.report_reason,NEW.reported_by,NEW.reported_at)
+     IS DISTINCT FROM ROW(OLD.origin,OLD.report_reason,OLD.reported_by,OLD.reported_at) THEN
+    RAISE EXCEPTION 'UNSUCCESSFUL_PICKUP_REPORT_IMMUTABLE';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.permitted_pickup_interval(p jsonb, p_from timestamp with time zone, p_to timestamp with time zone, p_service numeric, p_household_close time without time zone)
+ RETURNS jsonb
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+ SET "TimeZone" TO 'UTC'
+ SET extra_float_digits TO '0'
+AS $function$
+ -- Earliest permitted interval (Asia/Kuala_Lumpur) that overlaps [p_from, p_to] for at
+ -- least p_service minutes. DIRECT_DONATION: 09:00 to the policy cutoff. HUB_BATCH: the hub's
+ -- operating_hours captured in the observation (a missing weekday = closed; '24:00' = end of
+ -- day); invalid or missing hours give no interval. Returns NULL when nothing fits.
+ SELECT jsonb_build_object('start',greatest(x.s,p_from),'end',least(x.e,p_to))
+ FROM generate_series(((p_from AT TIME ZONE 'Asia/Kuala_Lumpur')::date-1)::timestamp,
+                      ((p_to AT TIME ZONE 'Asia/Kuala_Lumpur')::date)::timestamp, interval '1 day') d
+ CROSS JOIN LATERAL (
+   SELECT '09:00'::text AS o, p_household_close::text AS c WHERE p->'listing'->>'source_type'='DIRECT_DONATION'
+   UNION ALL
+   SELECT iv->>'open', iv->>'close'
+   FROM jsonb_array_elements(CASE WHEN p->'listing'->>'source_type'='HUB_BATCH'
+                                   AND public.geolock_valid_operating_hours(p->'hub'->'operating_hours')
+                                  THEN coalesce(p->'hub'->'operating_hours'->lower(to_char(d,'dy')),'[]'::jsonb)
+                                  ELSE '[]'::jsonb END) iv
+ ) h
+ CROSS JOIN LATERAL (
+   SELECT (d::date+h.o::time) AT TIME ZONE 'Asia/Kuala_Lumpur' AS s,
+          CASE WHEN h.c='24:00' THEN (d::date+1)::timestamp AT TIME ZONE 'Asia/Kuala_Lumpur'
+               ELSE (d::date+h.c::time) AT TIME ZONE 'Asia/Kuala_Lumpur' END AS e
+ ) x
+ WHERE least(x.e,p_to)>=greatest(x.s,p_from)+make_interval(secs=>(p_service*60)::double precision)
+ ORDER BY x.s, x.e
+ LIMIT 1
+$function$;
+
+CREATE OR REPLACE FUNCTION routing_private.planning_horizon_end(p_cutoff timestamp with time zone, p_body jsonb)
+ RETURNS timestamp with time zone
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE minutes numeric;
+BEGIN
+ minutes := (p_body #>> '{policy,horizon_minutes}')::numeric;
+ IF isfinite(p_cutoff) AND minutes > 0 AND minutes <= 1440 THEN
+  RETURN p_cutoff + make_interval(secs => (minutes * 60)::double precision);
+ END IF;
+ RETURN NULL;
+EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range OR datetime_field_overflow THEN
+ RETURN NULL;
+END
+$function$;
+
+-- Triggers
+CREATE TRIGGER claim_reconciliation_report_immutable BEFORE UPDATE ON public.claim_reconciliation_cases FOR EACH ROW EXECUTE FUNCTION routing_private.guard_reconciliation_report();
+CREATE TRIGGER fence_expired_routing_candidate BEFORE INSERT ON routing_private.candidates FOR EACH ROW EXECUTE FUNCTION routing_private.fence_expired_routing_candidate();
+ALTER TABLE routing_private.candidates ENABLE ALWAYS TRIGGER fence_expired_routing_candidate;
+CREATE TRIGGER handover_acknowledgement_immutable BEFORE DELETE OR UPDATE ON public.handover_acknowledgements FOR EACH ROW EXECUTE FUNCTION handover_private.guard_acknowledgement();
+CREATE TRIGGER handover_acknowledgement_no_truncate BEFORE TRUNCATE ON public.handover_acknowledgements FOR EACH STATEMENT EXECUTE FUNCTION handover_private.guard_acknowledgement();
+
+ALTER TABLE public.handover_acknowledgements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE routing_private.matrix_arc_paths ENABLE ROW LEVEL SECURITY;
+-- handover_private.config has RLS disabled on NEW KLSEL; it is reachable only through the
+-- owner-only handover_private schema and SECURITY DEFINER functions.
+
+
 -- 4. Privileges. Supabase grants every new public object to anon/authenticated/service_role by
 --    default; each object is therefore reset and granted exactly as on NEW KLSEL.
 SET search_path = public, extensions;
@@ -14417,6 +15938,48 @@ BEGIN
   END IF;
 END $maintain$;
 
+-- Objects added in section 3c (ACLs as on NEW KLSEL)
+REVOKE ALL ON SCHEMA handover_private FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON TABLE handover_private.config FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.handover_acknowledgements FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON TABLE routing_private.matrix_arc_paths FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION handover_private.guard_acknowledgement() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION handover_private.myt(p_at timestamp with time zone) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION handover_private.reason_label(p_reason text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION handover_private.subjects() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.acknowledge_my_handover(p_claim uuid, p_handed_over boolean, p_reason text, p_request uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_candidate_geometry(p_candidate uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_claim_references() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_current_pickup_contact(p_route uuid, p_task uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_handover_acknowledgements(p_role text, p_hub uuid, p_subject uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_historical_planning_recovery(p_request uuid, p_snapshot uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_notification_feed(p_role text, p_hub uuid, p_limit integer, p_before_at timestamp with time zone, p_before_id text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_my_route_geometry(p_route uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.report_my_unsuccessful_pickup(p_claim uuid, p_reason text, p_request uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.respond_to_my_handover_dispute(p_claim uuid, p_collected boolean, p_note text, p_request uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.store_routing_matrix_paths(p_matrix uuid, p_paths jsonb) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.arc_path_check(p_edges integer[], p_from text, p_to text, p_snapshot text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.claim_pickup_window(p_listing uuid, p_at timestamp with time zone) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.dispatch_untouched(p_obs jsonb, p_dispatch xid8) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.dispatched_observation(p_obs jsonb, p_snap jsonb) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.fence_expired_routing_candidate() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.geometry_leg(p_matrix uuid, p_from text, p_to text, p_visible boolean, p_kind text, p_seq integer, p_from_task uuid, p_to_task uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.geometry_status(p_legs jsonb, p_stored boolean) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.guard_reconciliation_report() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.permitted_pickup_interval(p jsonb, p_from timestamp with time zone, p_to timestamp with time zone, p_service numeric, p_household_close time without time zone) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION routing_private.planning_horizon_end(p_cutoff timestamp with time zone, p_body jsonb) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.acknowledge_my_handover(p_claim uuid, p_handed_over boolean, p_reason text, p_request uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_candidate_geometry(p_candidate uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_claim_references() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.get_my_current_pickup_contact(p_route uuid, p_task uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_handover_acknowledgements(p_role text, p_hub uuid, p_subject uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_historical_planning_recovery(p_request uuid, p_snapshot uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_notification_feed(p_role text, p_hub uuid, p_limit integer, p_before_at timestamp with time zone, p_before_id text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_route_geometry(p_route uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.report_my_unsuccessful_pickup(p_claim uuid, p_reason text, p_request uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.respond_to_my_handover_dispute(p_claim uuid, p_collected boolean, p_note text, p_request uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.store_routing_matrix_paths(p_matrix uuid, p_paths jsonb) TO geolock_graph_worker;
+
 -- 5. Seed configuration (copied from NEW KLSEL; no personal data)
 INSERT INTO public.coordination_config (singleton, geofence_radius_m, donation_direct_min_kg, claim_lease_minutes,
   hub_reservation_minutes, batch_min_donations, batch_max_donations, batch_max_weight_kg, config_version, updated_at)
@@ -14430,17 +15993,28 @@ INSERT INTO public.donation_categories (category_id, category_name, active_flag,
 INSERT INTO public.donation_categories (category_id, category_name, active_flag, needs_food_safe_storage, needs_fragile_shelving, needs_lockable_storeroom, needs_vehicle_access) VALUES ('4dd8daa9-cdf9-459e-be6e-e9f4b130f674', 'Kitchenware', true, false, true, false, false);
 INSERT INTO resolution_private.config (singleton, enabled) VALUES (true, true);
 INSERT INTO resolution_private.operators (login_name, operator_label, active) VALUES ('geolock_resolution_operator_login', 'GeoLock resolution operator - new project', true);
+-- Handover acknowledgement switch (20261202110000). activated_at is the moment THIS database turns
+-- the feature on (NEW KLSEL: 2026-12-01 19:38:11 UTC); windows as on NEW KLSEL.
+INSERT INTO handover_private.config (singleton, activated_at, ack_window, response_window)
+VALUES (true, statement_timestamp(), '24:00:00', '24:00:00');
 
--- 6. Routing policies (append-only, content-addressed). v3 = v2 + pickup_time_rule and is the
---    active (newest) policy; the policy guard in begin_my_routing_snapshot requires it.
+-- 6. Routing policies (append-only, content-addressed). v3 = v2 + pickup_time_rule
+--    (household pickups 09:00-18:00 MYT). v4 = v3 with pickup_time_rule
+--    HUB_OPERATING_HOURS_DIRECT_0900_2100 (household pickups 09:00-21:00 MYT; migration
+--    20261130140000) and is the active (newest) policy: begin_my_routing_snapshot and
+--    claim_pickup_window use the newest row. v1-v3 stay for snapshots and routes that captured them.
 INSERT INTO routing_private.policies (policy_id, request_id, body, digest, created_at) VALUES ('80db858b-93e8-4a0a-94e2-dbe14940f0a1', '0b8db479-20c8-4595-9d41-d831650cba93', '{"solver": {"seed": 42, "engine": "OR_TOOLS", "version": "9.15.6755", "workers": 1, "tie_break": "TASK_ID_THEN_VEHICLE_ID", "local_search": "GUIDED_LOCAL_SEARCH", "first_solution": "PATH_CHEAPEST_ARC", "timeout_policy": "VALIDATED_INCUMBENT_ONLY", "time_limit_seconds": 15}, "execution": {"fixed_cost_weight": 1.0, "distance_cost_weight": 1.0, "deterministic_seconds_per_pass": 0.25}, "mandatory": false, "horizon_minutes": 240, "hub_service_minutes": 15, "direct_service_minutes": 10, "dispatch_margin_minutes": 15}'::jsonb, 'b4f97b8c5ec2f41b986ea5a9bcd805cd16877d77c1d99c047c788ba4e81f734c', '2026-10-27 03:23:56.860061+08');
 INSERT INTO routing_private.policies (policy_id, request_id, body, digest, created_at) VALUES ('e2b7532f-e3b9-4107-948e-f20f08355b04', '2b1d6e7a-6f5c-4f2e-9a61-5e0f9a7c2002', '{"solver": {"seed": 42, "engine": "OR_TOOLS", "version": "9.15.6755", "workers": 1, "tie_break": "TASK_ID_THEN_VEHICLE_ID", "local_search": "GUIDED_LOCAL_SEARCH", "first_solution": "PATH_CHEAPEST_ARC", "timeout_policy": "VALIDATED_INCUMBENT_ONLY", "time_limit_seconds": 15}, "execution": {"fixed_cost_weight": 1.0, "distance_cost_weight": 1.0, "deterministic_seconds_per_pass": 0.25}, "mandatory": false, "policy_version": "geolock.routing-policy.v2-per-task-lease", "horizon_minutes": 240, "lease_admission": "PER_TASK_SERVICE_COMPLETION", "scenario_contract": "geolock.routing.scenario.v2", "hub_service_minutes": 15, "direct_service_minutes": 10, "dispatch_margin_minutes": 15, "candidate_validity_minutes": 60}'::jsonb, '042003b70b7d355fac866b8426d4214e74115473e1730724ac6f9a20d6bab73e', '2026-11-18 23:34:49.550357+08');
 INSERT INTO routing_private.policies (policy_id, request_id, body, digest, created_at) VALUES ('1202cfb7-3943-42c0-8663-89ef520fc3aa', '7a1c2e90-3b4d-4f5e-8a6b-2c9d0e1f2a3b', '{"solver": {"seed": 42, "engine": "OR_TOOLS", "version": "9.15.6755", "workers": 1, "tie_break": "TASK_ID_THEN_VEHICLE_ID", "local_search": "GUIDED_LOCAL_SEARCH", "first_solution": "PATH_CHEAPEST_ARC", "timeout_policy": "VALIDATED_INCUMBENT_ONLY", "time_limit_seconds": 15}, "execution": {"fixed_cost_weight": 1.0, "distance_cost_weight": 1.0, "deterministic_seconds_per_pass": 0.25}, "mandatory": false, "policy_version": "geolock.routing-policy.v3-pickup-hours", "horizon_minutes": 240, "lease_admission": "PER_TASK_SERVICE_COMPLETION", "pickup_time_rule": "HUB_OPERATING_HOURS_DIRECT_0900_1800", "scenario_contract": "geolock.routing.scenario.v2", "hub_service_minutes": 15, "direct_service_minutes": 10, "dispatch_margin_minutes": 15, "candidate_validity_minutes": 60}'::jsonb, '7ab3eaf8fd78170747ffbaa1dbd36c1862770819fae2f37ecd75327321374e96', '2026-11-28 19:29:19.782684+00');
+INSERT INTO routing_private.policies (policy_id, request_id, body, digest, created_at) VALUES ('0716ee28-8e69-414c-a49d-f4b47c24912d', '4522725d-8a45-4422-87c1-0ae90cdcdd49', '{"solver": {"seed": 42, "engine": "OR_TOOLS", "version": "9.15.6755", "workers": 1, "tie_break": "TASK_ID_THEN_VEHICLE_ID", "local_search": "GUIDED_LOCAL_SEARCH", "first_solution": "PATH_CHEAPEST_ARC", "timeout_policy": "VALIDATED_INCUMBENT_ONLY", "time_limit_seconds": 15}, "execution": {"fixed_cost_weight": 1.0, "distance_cost_weight": 1.0, "deterministic_seconds_per_pass": 0.25}, "mandatory": false, "policy_version": "geolock.routing-policy.v4-household-2100", "horizon_minutes": 240, "lease_admission": "PER_TASK_SERVICE_COMPLETION", "pickup_time_rule": "HUB_OPERATING_HOURS_DIRECT_0900_2100", "scenario_contract": "geolock.routing.scenario.v2", "hub_service_minutes": 15, "direct_service_minutes": 10, "dispatch_margin_minutes": 15, "candidate_validity_minutes": 60}', 'c83f164658bad85d44ebdba891599c6d08d44a93be858695ec2f8e6687ef371c', '2026-11-30 11:01:56.311356+00');
 DO $chk$ BEGIN
   IF EXISTS (SELECT 1 FROM routing_private.policies WHERE digest IS DISTINCT FROM routing_private.hash(body)) THEN
     RAISE EXCEPTION 'POLICY_DIGEST_MISMATCH'; END IF;
-  IF (SELECT body->>'pickup_time_rule' FROM routing_private.policies ORDER BY created_at DESC, policy_id LIMIT 1)
-     IS DISTINCT FROM 'HUB_OPERATING_HOURS_DIRECT_0900_1800' THEN RAISE EXCEPTION 'V3_POLICY_NOT_ACTIVE'; END IF;
+  IF (SELECT count(*) FROM routing_private.policies) <> 4 THEN RAISE EXCEPTION 'POLICY_SET_INCOMPLETE'; END IF;
+  IF (SELECT policy_id FROM routing_private.policies ORDER BY created_at DESC, policy_id LIMIT 1)
+     IS DISTINCT FROM '0716ee28-8e69-414c-a49d-f4b47c24912d'::uuid
+     OR (SELECT body->>'pickup_time_rule' FROM routing_private.policies ORDER BY created_at DESC, policy_id LIMIT 1)
+     IS DISTINCT FROM 'HUB_OPERATING_HOURS_DIRECT_0900_2100' THEN RAISE EXCEPTION 'V4_POLICY_NOT_ACTIVE'; END IF;
 END $chk$;
 
 -- 7. Storage: private donation-image bucket and its policies (objects are not copied)

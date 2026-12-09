@@ -77,7 +77,20 @@ class DonationCreationInterfaceContracts(unittest.TestCase):
             self.assertNotRegex(source, r"(?:p_)?availability_(?:start|end)|availabilityStart|availabilityEnd")
             self.assertNotIn("showDatePicker", source)
             self.assertNotIn("showTimePicker", source)
-        self.assertIn("'create_donation_with_images'", (lib / "donation_pages.dart").read_text())
+        # Since migration 20261128120000 the app creates donations through
+        # create_donation_with_item_photos (a photo for every item). The requirement is
+        # unchanged: creation goes through the server-side RPC that delegates to the
+        # seven-argument create_and_validate_donation, with no availability parameters.
+        pages = (lib / "donation_pages.dart").read_text()
+        self.assertRegex(pages, r"_db\.rpc\(\s*'create_donation_with_item_photos',")
+        self.assertNotIn("'create_donation_with_images'", pages)
+        successor = (ROOT / "supabase/migrations/20261128120000_require_photo_for_every_item.sql").read_text()
+        rpc = re.search(r"create or replace function public\.create_donation_with_item_photos\((.*?)\)\s*returns uuid(.*?)\$function\$;",
+                        successor, re.S | re.I)
+        self.assertIsNotNone(rpc)
+        self.assertNotRegex(rpc.group(0), r"(?i)availability")
+        self.assertIn("create_and_validate_donation(", rpc.group(2))
+        self.assertIn("auth.uid()", rpc.group(2))
 
     def test_mixed_state_guard_is_locked_audited_and_precedes_every_resolution(self):
         recon = body(SQL, "submit_claim_reconciliation")

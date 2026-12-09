@@ -5,6 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "supabase/migrations/20261023_eligible_ngo_listing_details_and_photos.sql"
+CLAIM_REQUEST = ROOT / "frontend/geolock_hub_app/lib/claim_request.dart"
 DONATION_PAGES = ROOT / "frontend/geolock_hub_app/lib/donation_pages.dart"
 DASHBOARD = ROOT / "frontend/geolock_hub_app/lib/dashboard_pages.dart"
 
@@ -93,10 +94,18 @@ class EligibleListingPhotoContractTests(unittest.TestCase):
             self.assertNotIn("NOT_FOUND_OR_FORBIDDEN", body)
 
     def test_details_revalidate_listing_and_home_card_has_navigation(self):
+        import re
         detail = self.donation_pages.split("class _NgoListingDetailsPageState", 1)[1]
-        self.assertIn("'get_eligible_listing_constituents'", detail)
-        self.assertIn("_loadOptionalListingImages", detail)
-        self.assertIn("catch (_) {\n      return [];", detail)
+        # Details are revalidated through the protected v2 constituents RPC before any
+        # details or image references are shown (it rechecks availability and road
+        # eligibility server-side); photo reads stay optional and never hide details.
+        self.assertRegex(detail, r"_db\.rpc\(\s*'get_eligible_listing_constituents_v2',")
+        self.assertLess(detail.index("'get_eligible_listing_constituents_v2'"),
+                        detail.index("_loadOptionalListingRows('get_donation_images'"))
+        helper = detail.split("Future<List<Map<String, dynamic>>?> _loadOptionalListingRows(", 1)[1]
+        helper = helper.split("\n  }\n", 1)[0]
+        self.assertRegex(helper, r"catch \(_\) \{\s*return null;")
+        self.assertIn("'images': images ?? <Map<String, dynamic>>[]", detail)
         self.assertIn("NgoListingDetailsPage(", self.dashboard)
         self.assertIn("listing: row", self.dashboard)
 
@@ -111,9 +120,17 @@ class EligibleListingPhotoContractTests(unittest.TestCase):
     def test_detail_claim_uses_persisted_idempotency_and_confirmed_response(self):
         detail = self.donation_pages.split("class _NgoListingDetailsPageState", 1)[1]
         detail = detail.split("class ClaimPickupDetailPage", 1)[0]
-        self.assertIn("_db.rpc(\n        'claim_listing'", detail)
-        self.assertIn("'p_request': request", detail)
-        self.assertIn("prefs.setString(key, request)", detail)
+        import re
+        # The claim is sent through sendPersistedClaim: the request UUID is stored and
+        # read back unchanged before claim_listing is called, and is reused on retry.
+        self.assertIn("sendPersistedClaim<Object?>(", detail)
+        self.assertIn("writeRequest: (id) => storage.setString(key, id)", detail)
+        self.assertRegex(detail, r"_db\.rpc\(\s*'claim_listing',\s*params: \{'p_listing': listingId, 'p_request': id\}")
+        helper = CLAIM_REQUEST.read_text(encoding="utf-8")
+        saved = helper.index("final request = saved ?? newRequest();")
+        check = helper.index("if (!await writeRequest(request) || readRequest() != request)")
+        self.assertLess(saved, check)
+        self.assertLess(check, helper.index("return send(request);"))
         self.assertIn("outcome == 'SUCCESS'", detail)
         self.assertIn("outcome == 'CONFLICT' || outcome == 'INELIGIBLE'", detail)
         self.assertIn("const MyClaimsPage()", detail)

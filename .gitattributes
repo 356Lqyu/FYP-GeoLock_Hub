@@ -7,3 +7,7 @@ backend/routing/tests/fixtures/stage8_dev/docs/stage8/stage-a/deployment-prepara
 # Consolidated database setup: keep its exact bytes on every checkout (no CRLF conversion),
 # so its SHA-256 and the function bodies it creates match the verified NEW KLSEL build.
 supabase/GeoLock_Hub_Complete_Setup.sql -text
+
+# Public Supabase Root 2021 CA for the KLSEL workers (sslmode=verify-full): keep its exact bytes
+# on every checkout so its SHA-256 matches the value in the README.
+backend/routing/certificates/*.crt -text

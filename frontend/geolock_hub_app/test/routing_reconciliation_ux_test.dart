@@ -80,9 +80,8 @@ Future<void> pressStart(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-FilledButton startButton(WidgetTester tester) => tester.widget<FilledButton>(
-  find.byKey(const Key('start-generated-route')),
-);
+FilledButton startButton(WidgetTester tester) =>
+    tester.widget<FilledButton>(find.byKey(const Key('start-generated-route')));
 
 /// Route-detail transport: one authoritative route row plus claim cards.
 class DetailBackend {
@@ -194,14 +193,23 @@ void main() {
 
     test('a confirmed lease expiry is distinguished from other causes', () {
       expect(
-        proposalExpiredMessage(code: 'CANDIDATE_DEADLINE_PASSED', detail: 'LEASE'),
+        proposalExpiredMessage(
+          code: 'CANDIDATE_DEADLINE_PASSED',
+          detail: 'LEASE',
+        ),
         proposalClaimsInvalidMessage,
       );
       expect(
-        proposalExpiredReason(code: 'CANDIDATE_DEADLINE_PASSED', detail: 'LEASE'),
+        proposalExpiredReason(
+          code: 'CANDIDATE_DEADLINE_PASSED',
+          detail: 'LEASE',
+        ),
         contains("claim's lease"),
       );
-      expect(proposalExpiredMessage(code: 'PLAN_STALE_TASK'), proposalClaimsInvalidMessage);
+      expect(
+        proposalExpiredMessage(code: 'PLAN_STALE_TASK'),
+        proposalClaimsInvalidMessage,
+      );
       expect(
         proposalExpiredReason(code: 'PLAN_STALE_TASK'),
         contains('changed after this route was generated'),
@@ -277,7 +285,11 @@ void main() {
         expect(b.planRequestIds, hasLength(1));
         await generate(tester, find.byKey(const Key('generate-new-route')));
         expect(b.planRequestIds, hasLength(2));
-        expect(b.planRequestIds.toSet(), hasLength(2), reason: 'new request ID');
+        expect(
+          b.planRequestIds.toSet(),
+          hasLength(2),
+          reason: 'new request ID',
+        );
         expect(b.startAttempts, 1, reason: 'the new route is not auto-started');
         expect(find.byKey(const Key('route-proposal-expired')), findsNothing);
         expect(startButton(tester).onPressed, isNotNull);
@@ -315,19 +327,31 @@ void main() {
           }),
         ]),
         cards: [
-          {'claim_id': 'claim-2', 'claim_status': 'RELEASED', 'lease_is_expired': true},
+          {
+            'claim_id': 'claim-2',
+            'claim_status': 'RELEASED',
+            'lease_is_expired': true,
+          },
         ],
       );
       await pumpDetail(tester, b);
-      expect(find.text(GeoLockStatusText.expiredAwaitingRecovery), findsOneWidget);
+      expect(
+        find.text(GeoLockStatusText.expiredAwaitingRecovery),
+        findsOneWidget,
+      );
       expect(find.text(GeoLockStatusText.expiredReleased), findsOneWidget);
       expect(
-        find.text('This pickup was finalized by the backend. No action is needed.'),
+        find.text(
+          'This pickup was finalized by the backend. No action is needed.',
+        ),
         findsOneWidget,
       );
       // The released stop stays visible but has no pickup actions.
       expect(find.text('3. Test 42'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, 'Complete pickup'), findsNWidgets(2));
+      expect(
+        find.widgetWithText(FilledButton, 'Complete pickup'),
+        findsNWidgets(2),
+      );
       expect(find.text('View Reconciliation'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     });
@@ -338,7 +362,10 @@ void main() {
       final b = DetailBackend(
         startedRoute([
           stop(0, {'task_status': 'COLLECTED'}),
-          stop(1, {'task_status': 'STALE', 'deferred_status': 'RESOLVED_UNCOLLECTED'}),
+          stop(1, {
+            'task_status': 'STALE',
+            'deferred_status': 'RESOLVED_UNCOLLECTED',
+          }),
           stop(2, {}),
         ]),
       );
@@ -468,15 +495,21 @@ void main() {
   group('Features E–G — reconciliation status', () {
     test('case statuses map to the shared wording', () {
       expect(
-        reconciliationSummary(coordinationRow(caseStatus: 'RESOLVED_COLLECTED')).status,
+        reconciliationSummary(
+          coordinationRow(caseStatus: 'RESOLVED_COLLECTED'),
+        ).status,
         GeoLockStatusText.resolvedCollected,
       );
       expect(
-        reconciliationSummary(coordinationRow(caseStatus: 'RESOLVED_RELEASED')).status,
+        reconciliationSummary(
+          coordinationRow(caseStatus: 'RESOLVED_RELEASED'),
+        ).status,
         GeoLockStatusText.resolvedReleased,
       );
       expect(
-        reconciliationSummary(coordinationRow(caseStatus: 'MANUAL_REVIEW', blocker: null)).status,
+        reconciliationSummary(
+          coordinationRow(caseStatus: 'MANUAL_REVIEW', blocker: null),
+        ).status,
         GeoLockStatusText.underReview,
       );
       expect(
@@ -498,11 +531,17 @@ void main() {
 
     test('HUB_BATCH keeps the hub administrator as the counterpart', () {
       expect(
-        reconciliationCounterpartLabel(viewerRole: 'NGO', sourceType: 'HUB_BATCH'),
+        reconciliationCounterpartLabel(
+          viewerRole: 'NGO',
+          sourceType: 'HUB_BATCH',
+        ),
         'hub administrator',
       );
       expect(
-        reconciliationCounterpartLabel(viewerRole: 'NGO', sourceType: 'DIRECT_DONATION'),
+        reconciliationCounterpartLabel(
+          viewerRole: 'NGO',
+          sourceType: 'DIRECT_DONATION',
+        ),
         'donor',
       );
       expect(reconciliationCounterpartLabel(viewerRole: 'HUB_ADMIN'), 'NGO');
@@ -566,7 +605,11 @@ void main() {
         'p_expected_round': 1,
         'p_expected_version': 2,
       };
-      final first = repo.send('claim-1', 'submit_claim_reconciliation_v2', params);
+      final first = repo.send(
+        'claim-1',
+        'submit_claim_reconciliation_v2',
+        params,
+      );
       await expectLater(
         repo.send('claim-1', 'submit_claim_reconciliation_v2', params),
         throwsStateError,
@@ -762,7 +805,10 @@ void main() {
         expect(find.byKey(const Key('reconciliation-link')), findsOneWidget);
         expect(find.text(GeoLockStatusText.actionRequired), findsOneWidget);
         expect(find.widgetWithText(FilledButton, 'Handover'), findsNothing);
-        expect(find.widgetWithText(OutlinedButton, 'No Handover'), findsNothing);
+        expect(
+          find.widgetWithText(OutlinedButton, 'No Handover'),
+          findsNothing,
+        );
         final open = find.byKey(const Key('open-reconciliation'));
         await tester.ensureVisible(open);
         await tester.pump();
@@ -770,40 +816,50 @@ void main() {
         await tester.pumpAndSettle();
         // The donor answers here, in the existing v2 panel.
         expect(find.widgetWithText(OutlinedButton, 'Handover'), findsOneWidget);
-        expect(find.widgetWithText(OutlinedButton, 'No Handover'), findsOneWidget);
+        expect(
+          find.widgetWithText(OutlinedButton, 'No Handover'),
+          findsOneWidget,
+        );
         expect(reads, everyElement('get_my_donation_coordination'));
         await tester.pumpWidget(const SizedBox());
       },
     );
 
-    testWidgets('Donation Details without a case shows no reconciliation link', (
-      tester,
-    ) async {
-      final repo = ClaimCoordinationRepository(
-        identity: () => 'donor',
-        rpc: (name, params) async => {'donation_id': 'donation-d', 'contexts': []},
-      );
-      await pumpDonationDetail(tester, repo);
-      expect(find.byKey(const Key('reconciliation-link')), findsNothing);
-      expect(find.text('View Reconciliation'), findsNothing);
-      await tester.pumpWidget(const SizedBox());
-    });
+    testWidgets(
+      'Donation Details without a case shows no reconciliation link',
+      (tester) async {
+        final repo = ClaimCoordinationRepository(
+          identity: () => 'donor',
+          rpc: (name, params) async => {
+            'donation_id': 'donation-d',
+            'contexts': [],
+          },
+        );
+        await pumpDonationDetail(tester, repo);
+        expect(find.byKey(const Key('reconciliation-link')), findsNothing);
+        expect(find.text('View Reconciliation'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
 
-    testWidgets('a resolved donor case stays reviewable from Donation Details', (
-      tester,
-    ) async {
-      final repo = ClaimCoordinationRepository(
-        identity: () => 'donor',
-        rpc: (name, params) async => {
-          'donation_id': 'donation-d',
-          'contexts': [caseRow(caseStatus: 'RESOLVED_RELEASED', canSubmit: false)],
-        },
-      );
-      await pumpDonationDetail(tester, repo);
-      expect(find.text(GeoLockStatusText.resolvedReleased), findsOneWidget);
-      expect(find.byKey(const Key('open-reconciliation')), findsOneWidget);
-      await tester.pumpWidget(const SizedBox());
-    });
+    testWidgets(
+      'a resolved donor case stays reviewable from Donation Details',
+      (tester) async {
+        final repo = ClaimCoordinationRepository(
+          identity: () => 'donor',
+          rpc: (name, params) async => {
+            'donation_id': 'donation-d',
+            'contexts': [
+              caseRow(caseStatus: 'RESOLVED_RELEASED', canSubmit: false),
+            ],
+          },
+        );
+        await pumpDonationDetail(tester, repo);
+        expect(find.text(GeoLockStatusText.resolvedReleased), findsOneWidget);
+        expect(find.byKey(const Key('open-reconciliation')), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
 
     testWidgets(
       'donor My Donations opens the response interface with independent statements',
@@ -897,7 +953,9 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(1.2)),
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.2)),
             child: child!,
           ),
           home: Scaffold(
@@ -940,20 +998,39 @@ void main() {
       expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
       final card = find.byType(DonationSummaryCard);
       final status = find.widgetWithText(StatusBadge, 'Pickup in Progress');
-      expect(tester.getCenter(status).dx, greaterThan(tester.getCenter(card).dx));
-      expect(tester.getTopRight(card).dx - tester.getTopRight(status).dx, closeTo(12, 1));
-      expect(tester.getTopLeft(status).dy, closeTo(tester.getTopLeft(find.text(title)).dy, 5));
+      expect(
+        tester.getCenter(status).dx,
+        greaterThan(tester.getCenter(card).dx),
+      );
+      expect(
+        tester.getTopRight(card).dx - tester.getTopRight(status).dx,
+        closeTo(12, 1),
+      );
+      expect(
+        tester.getTopLeft(status).dy,
+        closeTo(tester.getTopLeft(find.text(title)).dy, 5),
+      );
       expect(find.text('1234567'), findsOneWidget);
       expect(find.text('Handover 1 · Reconciliation required'), findsOneWidget);
       expect(find.text('Handover 2 · Under review'), findsOneWidget);
-      final chevron = find.descendant(of: card, matching: find.byIcon(Icons.chevron_right));
-      expect(tester.getCenter(chevron).dx, greaterThan(tester.getCenter(card).dx));
+      final chevron = find.descendant(
+        of: card,
+        matching: find.byIcon(Icons.chevron_right),
+      );
+      expect(
+        tester.getCenter(chevron).dx,
+        greaterThan(tester.getCenter(card).dx),
+      );
       expect(
         tester.getTopLeft(chevron).dy,
-        greaterThan(tester.getBottomLeft(find.text('Handover 2 · Under review')).dy),
+        greaterThan(
+          tester.getBottomLeft(find.text('Handover 2 · Under review')).dy,
+        ),
       );
       for (final claim in ['claim-a', 'claim-b']) {
-        final action = find.byKey(ValueKey('donation-view-reconciliation-donation-a-$claim'));
+        final action = find.byKey(
+          ValueKey('donation-view-reconciliation-donation-a-$claim'),
+        );
         expect(find.descendant(of: card, matching: action), findsOneWidget);
         await tester.ensureVisible(action);
         await tester.pumpAndSettle();
@@ -963,56 +1040,65 @@ void main() {
         expect(find.byType(ClaimReconciliationPage), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(ChoiceChip, 'Reconciliation (1)'), findsOneWidget);
+        expect(
+          find.widgetWithText(ChoiceChip, 'Reconciliation (1)'),
+          findsOneWidget,
+        );
       }
       expect(reads, ['claim-a', 'claim-b']);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('NGO My Claims View reconciliation opens the existing v2 panel', (
-      tester,
-    ) async {
-      final repo = ClaimCoordinationRepository(
-        identity: () => 'ngo',
-        rpc: (name, params) async {
-          expect(name, 'get_my_claim_coordination');
-          expect(params, {'p_claim': 'claim-r'});
-          return caseRow(claim: 'claim-r');
-        },
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: MyClaimsPage(
-            claimsLoader: () async => [
-              {
-                'claim_id': 'claim-r',
-                'listing_id': 'listing-r',
-                'claim_status': 'RECONCILIATION_REQUIRED',
-                'lease_status': 'RECONCILIATION_REQUIRED',
-                'task_status': 'DISPATCHED',
-                'source_type': 'HUB_BATCH',
-                'title': 'Batch pickup',
-              },
-            ],
-            coordinationRepository: repo,
+    testWidgets(
+      'NGO My Claims View reconciliation opens the existing v2 panel',
+      (tester) async {
+        final repo = ClaimCoordinationRepository(
+          identity: () => 'ngo',
+          rpc: (name, params) async {
+            expect(name, 'get_my_claim_coordination');
+            expect(params, {'p_claim': 'claim-r'});
+            return caseRow(claim: 'claim-r');
+          },
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MyClaimsPage(
+              claimsLoader: () async => [
+                {
+                  'claim_id': 'claim-r',
+                  'listing_id': 'listing-r',
+                  'claim_status': 'RECONCILIATION_REQUIRED',
+                  'lease_status': 'RECONCILIATION_REQUIRED',
+                  'task_status': 'DISPATCHED',
+                  'source_type': 'HUB_BATCH',
+                  'title': 'Batch pickup',
+                },
+              ],
+              coordinationRepository: repo,
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('claims-tab-reconciliation')));
-      await tester.pumpAndSettle();
-      final open = find.byKey(const ValueKey('claim-reconciliation-claim-r'));
-      await tester.ensureVisible(open);
-      await tester.pump();
-      await tester.tap(open);
-      await tester.pumpAndSettle();
-      expect(find.byType(ClaimCoordinationPanel), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, 'Handover'), findsOneWidget);
-      // HUB_BATCH: the counterpart stays the hub administrator.
-      expect(find.text('Hub administrator statement'), findsOneWidget);
-      expect(find.text('Donor statement'), findsNothing);
-      expect(find.byKey(const Key('reconciliation-route-notice')), findsOneWidget);
-      await tester.pumpWidget(const SizedBox());
-    });
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('claims-tab-reconciliation')),
+        );
+        await tester.pumpAndSettle();
+        final open = find.byKey(const ValueKey('claim-reconciliation-claim-r'));
+        await tester.ensureVisible(open);
+        await tester.pump();
+        await tester.tap(open);
+        await tester.pumpAndSettle();
+        expect(find.byType(ClaimCoordinationPanel), findsOneWidget);
+        expect(find.widgetWithText(FilledButton, 'Handover'), findsOneWidget);
+        // HUB_BATCH: the counterpart stays the hub administrator.
+        expect(find.text('Hub administrator statement'), findsOneWidget);
+        expect(find.text('Donor statement'), findsNothing);
+        expect(
+          find.byKey(const Key('reconciliation-route-notice')),
+          findsOneWidget,
+        );
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
   });
 }

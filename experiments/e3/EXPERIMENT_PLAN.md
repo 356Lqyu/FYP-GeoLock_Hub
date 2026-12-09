@@ -17,7 +17,7 @@ checked against its SHA-256 in `generation_manifest.json`.
 | Role | Method | What it does |
 | --- | --- | --- |
 | Baseline | Direct household pickup | the NGO collects each donation from the donor's home |
-| Proposed | Community hub aggregation (as in the app) | reserve hub space, drop off and receipt in opening hours, one batch (3 to 5 items, at most 30 kg, one category), published as one listing, the NGO collects the batch at the hub |
+| Proposed | Community hub aggregation (the app's hub rules, replayed in the experiment program) | reserve hub space, drop off and receipt in opening hours, one batch (3 to 5 items, at most 30 kg, one category), published as one listing, the NGO collects the batch at the hub |
 
 Both use the same route planner (Nearest-Next, the same code), vehicles, depot and road distances, 240 minutes per
 vehicle and 10 minutes per stop. Only the way donations are collected differs.

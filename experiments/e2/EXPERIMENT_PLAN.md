@@ -47,7 +47,7 @@ Wilson intervals describe uncertainty around observed proportions. Exact paired 
 2. Rebuild the verified target separately for each method.
 3. Run the scheduled cases and record both request responses and stored database state.
 4. Check that all three method outputs belong to one run and generate the comparison.
-5. Follow the [latest-run verification instructions](README.md#find-and-verify-the-results) to run `--verify-latest` offline. It checks the completed run manifest, run ID, output file inventory and SHA-256 hashes in `results/latest/`, and the frozen input hashes.
+5. Verify the run offline as described in [Find and verify the results](README.md#find-and-verify-the-results). A hosted run writes `results/candidate-<run-id>/`; check it with `--verify-candidate <run-id>`. A local full run publishes to `results/latest/`; check it with `--verify-latest`. Both check the completed run manifest, run ID, output file inventory and SHA-256 hashes, and the frozen input hashes.
 
 ## 7. Interpretation and limits
 
