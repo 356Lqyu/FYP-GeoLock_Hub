@@ -174,13 +174,26 @@ commands or other files. Never use a `service_role` or `sb_secret_` key.
    .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -CheckConnection
    ```
 
-6. Download the frozen road graph `19c44bd2-8871-4eca-bf6b-4262f1bf766d` into
-   the local cache. This is read-only, starts no server and can take several
-   minutes.
+6. Download the frozen road graph `19c44bd2-8871-4eca-bf6b-4262f1bf766d`.
+   This read-only operation downloads the frozen road graph into the local
+   cache without starting a server. The first download can take a long time
+   depending on database and network performance.
 
    ```powershell
    .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -WarmGraph -ApprovalRef 'SETUP-<your-name>-<date>'
    ```
+
+   The first download can take a long time, depending on the database and
+   network, and prints nothing after the password prompts until it finishes.
+   Keep the window open, do not interrupt it, and do not run a second
+   `-WarmGraph` at the same time. It reads the graph through read-only database
+   sessions and writes only to the local cache. A `.partial` file in
+   `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL\state\graphs` means the download is
+   still incomplete; an interrupted download restarts from the beginning.
+   Success prints `graph_export_cached` as `true` with 205524 nodes and 454178
+   edges, and later runs reuse the verified cache. For details and a read-only
+   progress check, see
+   [First graph download: what to expect](../../README.md#first-graph-download-what-to-expect).
 
 ### Every time you test the app
 
@@ -209,6 +222,10 @@ commands or other files. Never use a `service_role` or `sb_secret_` key.
 10. Connect the Android phone by USB and forward the planner port. Create
     `klsel-config.json` and run the debug app as described in
     [root README steps 10 and 11](../../README.md#10-configure-and-install-the-app).
+    To display Google Maps in the app, also add the authorised Google Maps key to
+    `frontend/geolock_hub_app/android/local.properties`, as described in
+    [Google Maps key for the Android app](../../README.md#google-maps-key-for-the-android-app).
+    Route planning and validation work without it.
 
     ```powershell
     $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'

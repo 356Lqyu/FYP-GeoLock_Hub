@@ -97,9 +97,11 @@ setup file. See [`supabase/migrations/README.md`](supabase/migrations/README.md)
 ## 3. Flutter app
 
 Requirements:
-- Flutter SDK, the Android SDK and a physical Android phone with USB debugging.
+- Flutter **3.44.9** (Dart 3.12.2), the verified version, the Android SDK and a physical Android
+  phone with USB debugging.
 - The Google Maps key in `frontend/geolock_hub_app/android/local.properties` as
-  `google.maps.apiKey=...`. Never commit this file.
+  `google.maps.apiKey=...` (see [Google Maps key for the Android app](#google-maps-key-for-the-android-app)).
+  Never commit this file.
 
 1. Create the app configuration, once. Copy `klsel-config.example.json` to `klsel-config.json`
    in `frontend/geolock_hub_app/`. Then fill in the NEW KLSEL **publishable** key from `moderator-credentials.txt`.
@@ -205,7 +207,7 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 
 ## Running Planner and Validator on Another Windows Laptop
 
-> **Verification status (8 Dec 2026).**
+> **Verification status (updated 9 Dec 2026).**
 > - **Verified on Windows:**
 >   - the offline preflight;
 >   - the PowerShell syntax checks;
@@ -215,10 +217,16 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 > - **Re-checked on Windows on 9 Dec 2026, after the repository cleanup:** PowerShell syntax,
 >   the KLSEL offline preflight, 401 routing tests, 73 contract tests, Flutter (922 passed,
 >   4 skipped), and the E2 and E4 published-result checks.
-> - **Not yet tested end to end:**
->   - a fresh laptop following this guide from scratch;
->   - starting both workers with `-Activate`;
->   - an Android phone connecting through `adb reverse` and generating a route;
+> - **End-to-end test on a teammate's Windows laptop (9 Dec 2026), following this guide:**
+>   - Python 3.12.4, PostgreSQL client/libpq 17.11 and the pinned routing packages installed;
+>   - the KLSEL offline preflight and all three `-CheckConnection` checks passed;
+>   - the complete frozen graph downloaded (205,524 nodes, 454,178 edges);
+>   - both workers started with `-Activate` and reported `ACTIVE`;
+>   - the Flutter app (Flutter 3.44.9, Dart 3.12.2) ran on a USB-connected Android phone through
+>     `adb reverse`, and a route was generated successfully. Google Maps displayed once the key
+>     was added to `android/local.properties` (step 10).
+> - **Not yet tested:**
+>   - Start Route and running the route on that laptop (only route generation was tested);
 >   - wireless debugging;
 >   - two laptops at the same time.
 
@@ -254,7 +262,7 @@ through `adb reverse`. The validator is called by the planner, never by the phon
 | Supabase CA certificate | Not secret (public CA certificate) | **Already in the repository** at `backend/routing/certificates/prod-ca-2021.crt` (step 4). Nothing to send. |
 | NGO, Donor and Hub demonstration accounts (email + password) | **Secret** | In `moderator-credentials.txt`. Step 13 lists what the NGO account needs. |
 | The repository | No | Clone URL, or a ZIP of the project. |
-| Google Maps Android key (`google.maps.apiKey`) | Restricted key, do not publish | Optional. Only the map tiles need it; route generation works without it. |
+| Google Maps Android key (`google.maps.apiKey`) | Restricted key, do not publish | Provided separately by the project owner. Needed to display Google Maps in the app; route planning and validation run in the backend and work without it. See step 10. |
 
 These values are already fixed in the code and need nothing from you:
 
@@ -279,7 +287,7 @@ account only; never copy it to another computer. Each laptop runs its own setup.
 | Python | **3.12, 64-bit** | From python.org. Keep the "py launcher" option ticked. |
 | PostgreSQL client | **exactly 17.11** | EDB Windows installer for PostgreSQL 17.11. The **Command Line Tools** component is enough; the server is not needed. Install to the default `C:\Program Files\PostgreSQL\17`. The workers load `C:\Program Files\PostgreSQL\17\bin\libpq.dll` and refuse any other version, including a newer 17.x. |
 | Git | any | To clone the repository |
-| Flutter SDK + Android SDK | current stable | `flutter doctor` must show Android toolchain OK. The Android SDK includes Platform-Tools (`adb`). |
+| Flutter SDK + Android SDK | **Flutter 3.44.9** (Dart 3.12.2) | The verified version. Don't simply install the latest stable: Flutter 3.50.2 needs a newer Gradle than the project's Gradle 9.1.0, and the build failed. `flutter doctor` must show Android toolchain OK. The Android SDK includes Platform-Tools (`adb`). |
 | Internet | | Port 5432 to `*.pooler.supabase.com` must not be blocked. Some campus or office networks block it. |
 
 Check the versions in PowerShell:
@@ -287,7 +295,7 @@ Check the versions in PowerShell:
 py -3.12 -c "import sys, struct; print(sys.version.split()[0], struct.calcsize('P')*8, 'bit')"   # 3.12.x 64 bit
 & 'C:\Program Files\PostgreSQL\17\bin\psql.exe' --version                                          # psql (PostgreSQL) 17.11
 git --version
-flutter --version
+flutter --version                                                                                  # Flutter 3.44.9, Dart 3.12.2
 $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
 & $adb version
 ```
@@ -421,7 +429,38 @@ Then, the first time only on each laptop, download and verify the frozen road gr
 ```
 This reads the graph `19c44bd2-…` (about 205,000 nodes and 454,000 edges) into
 `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL\state\graphs`. It is read-only, starts no server, and can
-take several minutes. The cache only accepts that exact graph and its recorded digest.
+take a long time (see below). The cache only accepts that exact graph and its recorded digest.
+
+#### First graph download: what to expect
+
+- **It can take a long time.** The graph is read from the database in pages of up to 10,000
+  nodes and 10,000 edges (205,524 nodes and 454,178 edges in total). How long it takes depends on
+  the database and your network; there is no fixed duration.
+- **No progress is printed.** After the password prompts, the window stays silent until the
+  download finishes. This is expected.
+- **Don't interrupt it.** Keep the PowerShell window open, don't press Ctrl+C, and don't start a
+  second `-WarmGraph` (or the planner) until it has finished.
+- **The `.partial` file.** While downloading, the cache is written to
+  `19c44bd2-8871-4eca-bf6b-4262f1bf766d.partial` in
+  `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL\state\graphs`. It means the download is not complete yet,
+  not that it failed. An interrupted download is not resumed: the next `-WarmGraph` starts again
+  from the first page and overwrites the `.partial` file.
+- **Success** prints `graph_export_cached` as `true`, with `node_count` 205524 and `edge_count`
+  454178. The `.partial` file is then renamed to `19c44bd2-8871-4eca-bf6b-4262f1bf766d.jsonl`, with
+  a matching `.sha256` seal next to it.
+- **No database changes.** The download uses read-only database sessions to read the frozen
+  graph. It writes only to the local cache folder.
+- **Later runs reuse the cache.** The worker re-checks the file against its SHA-256 seal, reads one
+  page from the database to confirm the frozen graph is unchanged, and loads the rest from disk.
+
+Optional, read-only progress check from another PowerShell window (the `.partial` file grows as
+pages arrive):
+```powershell
+Get-ChildItem "$env:LOCALAPPDATA\GeoLockHubRoutingKLSEL\state\graphs" -File |
+    Select-Object Name,
+        @{Name='SizeMB';Expression={[math]::Round($_.Length / 1MB, 2)}},
+        LastWriteTime
+```
 
 **What `-ApprovalRef` is.** A free-text label of your choice, for example
 `MODERATOR-TEST-2026-12-10`. `-WarmGraph` and `-Activate` refuse to run without one, and the
@@ -467,11 +506,38 @@ notepad klsel-config.json
 - Leave `GEOLOCK_ROUTING_API_URL` as `http://127.0.0.1:8787`. The debug app only accepts a
   loopback planner address (`127.0.0.1`, `localhost`, `10.0.2.2`). A release build requires
   HTTPS, so use a **debug** build.
-- Optional, for the map: add `google.maps.apiKey=<key>` to `android\local.properties`. Never commit that file.
+- `klsel-config.json` holds only the app's Supabase URL, publishable key and planner URL. The
+  Google Maps key goes in a different file, `android\local.properties` (below).
 
 ```powershell
 flutter pub get
 ```
+
+#### Google Maps key for the Android app
+
+`android\local.properties` holds Android-local build settings. Flutter writes `flutter.sdk` and
+`sdk.dir` lines into it; **keep those lines**. The file is git-ignored; never commit it.
+
+The project owner provides the authorised Google Maps API key separately. The Android build reads
+it from `google.maps.apiKey` and passes it to the app manifest. Without it the map stays blank,
+but route planning and validation still work, because they run in the backend.
+
+1. Open the file (from `frontend\geolock_hub_app`):
+   ```powershell
+   notepad android\local.properties
+   ```
+2. Add one line, keeping the existing lines, and save:
+   ```text
+   google.maps.apiKey=YOUR_AUTHORIZED_GOOGLE_MAPS_API_KEY
+   ```
+3. Check that the key is set without printing it:
+   ```powershell
+   $m = Select-String -LiteralPath 'android\local.properties' -Pattern '^\s*google\.maps\.apiKey\s*=\s*(\S+)' | Select-Object -First 1
+   if ($m) { "google.maps.apiKey is set ($($m.Matches[0].Groups[1].Value.Length) characters)" } else { 'google.maps.apiKey is missing or empty' }
+   ```
+4. If the app is already running, stop it (press `q` in the `flutter run` window) and run
+   `flutter run` again. The key is built into the Android manifest, so hot reload or hot restart
+   doesn't apply a new or changed key.
 
 ### 11. Connect the phone
 
@@ -554,6 +620,7 @@ Then:
 | "Planning is busy. Retry the same request." (HTTP 429) | The planner handles one request at a time. Wait, then use Route support > Check request status. |
 | "No feasible pickup route" / Generate Route unavailable | No confirmed claim, outside pickup hours, lease too short, or no free vehicle. This is correct behaviour. |
 | "Saved route request expired" | More than 5 minutes passed; generate again |
+| App: the Google Map is blank or grey, but routes still generate | Check, in order: the key is missing or empty in `android\local.properties`, or the app wasn't rebuilt after adding it (step 10); the Maps SDK for Android isn't enabled in the key's Google Cloud project; the key's API restrictions don't allow the Maps SDK for Android; its Android-app restriction doesn't list package `com.example.geolock_hub_app` with the SHA-1 of the certificate you build with (debug builds are signed with your own debug keystore, so the SHA-1 differs per laptop; `.\gradlew.bat signingReport` in `android` shows it); billing isn't enabled for that Google Cloud project. Ask the owner to change the key's settings; don't publish the key. |
 
 ### 15. Several laptops, phones and NGO accounts
 
