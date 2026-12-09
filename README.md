@@ -692,4 +692,12 @@ catalog queries only.
 - **2026-12-09: `e2_sync.zip` removed.** It held a superseded development-stage E2 run
   (10 Nov 2026, local PostgreSQL 16.15). Nothing used it; the official E2 result is run
   `0a6773e88bcc4fefa2b5dfdbd2c1b7b7` in `experiments/e2/`. The ZIP remains in Git history (`b759e646`).
+- **2026-12-09: unused experiment folders removed.** `experiments/geofence/` and `experiments/atomic_claim/`
+  held preliminary October 2026 claim, geofence and lease-recovery scripts and results against the old DEV
+  project; they no longer match the current database functions and are superseded by E2. They are kept in
+  Git history (`17604544`) and in an external archive with SHA-256 manifests. `experiments/repro_inputs/`
+  was a byte-identical copy of `benchmark dataset/dataset/`; it was removed together with the only files
+  that used it (`experiments/repro_benchmark.py`, `experiments/legacy_e4_adapter.py`,
+  `experiments/test_repro_benchmarks.py`). E1–E4 read `benchmark dataset/dataset/` directly.
+  `experiments/routing_research/` is unchanged: E4 imports and fingerprints it.
 - The historical DEV environment (`-Environment DEV`) is kept in the worker code but is not used.
