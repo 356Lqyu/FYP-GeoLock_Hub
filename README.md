@@ -72,11 +72,10 @@ Android phone (GeoLock Hub app, debug build)
                                                                 |-- PostgreSQL over TLS (verify-full) --> NEW KLSEL
 ```
 
-The backend is already deployed: Supabase project **NEW KLSEL** (`ppwmdsyoesvhgmqiaoxa`), road
-network snapshot `OSM-OPS-20261018-KLSEL` and frozen routing graph
-`19c44bd2-8871-4eca-bf6b-4262f1bf766d`. The planner and validator run on your own Windows laptop
-and listen only on `127.0.0.1`. The app checks the planner's `/health` and refuses a planner that
-reports a different project.
+GeoLock Hub uses the existing NEW KLSEL Supabase project (`ppwmdsyoesvhgmqiaoxa`), which has
+already been configured with the reduced Kuala Lumpur and Selangor road network (205,524 nodes and
+454,178 edges). The Planner and Validator run locally on a Windows laptop and connect to this
+existing backend. No additional Supabase database or road network setup is required.
 
 ## 4. Project Structure
 
@@ -110,12 +109,6 @@ and storage are already set up. You do **not** create a Supabase project, run an
 `ALTER ROLE`), import a road network, apply migrations or change Supabase settings, and you don't
 install a PostgreSQL server: only the client libraries are needed. (Building an independent
 backend is optional and described in [`supabase/README.md`](supabase/README.md).)
-
-> **Verification status (9 Dec 2026).** A teammate followed this guide on a fresh Windows laptop:
-> Python 3.12.4, libpq 17.11, the preflight and connection checks, the full graph download
-> (205,524 nodes, 454,178 edges), both workers `ACTIVE`, the app (Flutter 3.44.9) on a USB-connected
-> phone, and a generated route all worked. Not yet tested: Start Route and running a route on that
-> laptop, wireless debugging, and several laptops at the same time.
 
 ### 5.1 What you need
 
