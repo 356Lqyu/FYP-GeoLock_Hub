@@ -115,14 +115,13 @@ backend/routing/
 ## Running the Backend
 
 Run every command in Windows PowerShell from the repository root. This is the
-short routing guide. The full beginner guide, including the Flutter app, the
-Android phone and troubleshooting, is
-[Running Planner and Validator on Another Windows Laptop](../../README.md#running-planner-and-validator-on-another-windows-laptop)
+short routing guide. The full beginner guide, including the Flutter app and the
+Android phone, is
+[Getting Started - Windows and Android](../../README.md#5-getting-started--windows-and-android)
 in the root README.
 
 **Credentials.** Every demonstration credential is in
-[`moderator-credentials.txt`](../../moderator-credentials.txt) in the repository
-root: the NEW KLSEL project reference, the publishable key (`sb_publishable_...`,
+`moderator-credentials.txt`, which the project owner supplies privately: the NEW KLSEL project reference, the publishable key (`sb_publishable_...`,
 needed by `Save-WorkerConfig.ps1` and the Flutter config), the passwords of the
 three worker logins (`geolock_graph_login`, `geolock_planner_login`,
 `geolock_validator_login`) and the NGO, Donor and Hub demonstration accounts.
@@ -167,7 +166,9 @@ commands or other files. Never use a `service_role` or `sb_secret_` key.
    ```
 
 5. Run the read-only database checks. They connect with TLS `verify-full`,
-   write nothing and start no server. Each must end with `"status": "PASS"`.
+   write nothing in the database and start no server. Each passes when it
+   prints `Read-only runtime evidence: ...\result.json` with no error; that
+   file holds `"status": "PASS"`.
 
    ```powershell
    .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -CheckConnection
@@ -193,7 +194,7 @@ commands or other files. Never use a `service_role` or `sb_secret_` key.
    Success prints `graph_export_cached` as `true` with 205524 nodes and 454178
    edges, and later runs reuse the verified cache. For details and a read-only
    progress check, see
-   [First graph download: what to expect](../../README.md#first-graph-download-what-to-expect).
+   [root README step 5](../../README.md#first-graph-download-what-to-expect).
 
 ### Every time you test the app
 
@@ -205,7 +206,7 @@ commands or other files. Never use a `service_role` or `sb_secret_` key.
    ```
 
 8. Start the planner in a second window. It asks for the
-   `geolock_planner_login` password, then the `geolock_graph_login` password.
+   `geolock_graph_login` password, then the `geolock_planner_login` password.
 
    ```powershell
    .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -Activate -ApprovalRef 'DEMO-<your-name>-<date>'
@@ -221,10 +222,10 @@ commands or other files. Never use a `service_role` or `sb_secret_` key.
 
 10. Connect the Android phone by USB and forward the planner port. Create
     `klsel-config.json` and run the debug app as described in
-    [root README steps 10 and 11](../../README.md#10-configure-and-install-the-app).
+    [root README steps 6 to 11](../../README.md#10-configure-and-install-the-app).
     To display Google Maps in the app, also add the authorised Google Maps key to
     `frontend/geolock_hub_app/android/local.properties`, as described in
-    [Google Maps key for the Android app](../../README.md#google-maps-key-for-the-android-app).
+    [root README step 7](../../README.md#google-maps-key-for-the-android-app).
     Route planning and validation work without it.
 
     ```powershell
@@ -256,6 +257,125 @@ Rules:
   `klsel-config.json`. Debug builds accept only a loopback planner address.
 - `ACTIVE` means the service is enabled and its logins worked at start. It does
   not mean that a particular route is feasible.
+
+<a name="supabase-ca-certificate"></a>
+
+## Supabase CA Certificate
+
+The workers use `sslmode=verify-full`. They check that the server certificate is
+signed by the Supabase CA **and** that it belongs to the Session pooler host
+name. TLS verification cannot be turned off.
+
+The public CA certificate is part of the repository:
+`backend\routing\certificates\prod-ca-2021.crt`. Press **Enter** at the CA
+prompt of `Save-WorkerConfig.ps1` to use it. It is found relative to the
+script, so it works wherever the repository is cloned. The file holds only the
+public certificate, with no key or password. `.gitattributes` keeps its bytes
+exact on every checkout, so the hash stays the same on Windows. To use a
+different CA file instead, type its full path at the prompt.
+
+| Field | Value |
+| --- | --- |
+| Subject and issuer (self-signed root) | `C=US, ST=Delware, L=New Castle, O=Supabase Inc, CN=Supabase Root 2021 CA` (Supabase's own spelling of "Delware") |
+| Valid | 28 Apr 2021 to 26 Apr 2031 |
+| Type | CA:TRUE (critical), key usage Certificate Sign and CRL Sign, RSA 2048-bit |
+| Certificate SHA-256 fingerprint | `80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA` |
+| File SHA-256 (`Get-FileHash`) | `700723581420DD1AC98FD7E9AC529F0EF210EADCAF87FC868A3AD7D114C2F3B7` |
+
+Check your copy (from the repository root):
+
+```powershell
+$ca = (Resolve-Path .\backend\routing\certificates\prod-ca-2021.crt).Path
+(Get-FileHash -LiteralPath $ca -Algorithm SHA256).Hash     # 700723581420DD1AC98FD7E9AC529F0EF210EADCAF87FC868A3AD7D114C2F3B7
+$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $ca
+$c.Subject; $c.NotAfter
+```
+
+If the hash is different, do not use the file: ask the project owner.
+
+<a name="troubleshooting"></a>
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `py -3.12` not found / preflight fails `dependency_versions` | Install Python 3.12 64-bit, recreate `.venv-stage8`, reinstall `requirements.txt` |
+| `Stage 8 Python environment not found.` | The venv is missing or not named `.venv-stage8` in the repository root |
+| Preflight fails `native_libpq_no_connection` | PostgreSQL client missing, not exactly 17.11, or not in `C:\Program Files\PostgreSQL\17` |
+| `Run Save-WorkerConfig.ps1 -Environment KLSEL first.` | No profile for this Windows user. Run `Save-WorkerConfig.ps1 -Environment KLSEL` (logged in as the same Windows user). |
+| `Encrypted profiles already exist...` / `pg_service.conf already exists...` | Setup already done. To redo it, delete `planner.clixml`, `validator.clixml` and `pg_service.conf` in `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL` (keep the `state` folder) and run the script again. |
+| `Invalid Supabase session-pooler host.` | Enter only the Session pooler host name (no `postgresql://`, user, port or password) |
+| `CA certificate file not found.` / `APPROVED_CA_MISSING` | The CA path saved by `Save-WorkerConfig.ps1` no longer exists. This happens if you moved, renamed or deleted the repository folder, since the bundled certificate's full path is saved. Redo the configuration from the new location. |
+| TLS errors such as `certificate verify failed` or `does not match host name` | Wrong CA file (compare the fingerprint above) or wrong host. Never switch off verification. |
+| Connection timeout in `-CheckConnection` | Port 5432 is blocked on your network; try another network |
+| `password authentication failed` / `DATABASE_VERIFICATION_FAILED` | Wrong password for that login, or the owner changed it. The output never prints the password. |
+| `Activation requires an explicit approved change reference.` | Add `-ApprovalRef '<label>'` |
+| Planner reports `ENVIRONMENT_GRAPH_ID_MISMATCH` or a cache error | You used a different environment or `-GraphId`. Always use `-Environment KLSEL` without `-GraphId`. |
+| `/health` does not answer | The worker is not running or stopped; check its window |
+| Port already in use | A worker is already running. Use it; do not start another. |
+| App: "could not connect to the planner" | `adb reverse` is missing, or the planner window was closed |
+| App: planner belongs to another project | A worker was started without `-Environment KLSEL`, or the app runs without `klsel-config.json` |
+| "Planning is busy. Retry the same request." (HTTP 429) | The planner handles one request at a time. Wait, then use Route support > Check request status. |
+| "No feasible pickup route" / Generate Route unavailable | No confirmed claim, outside pickup hours, lease too short, or no free vehicle. This is correct behaviour. |
+| "Saved route request expired" | More than 5 minutes passed; generate again |
+| App: the Google Map is blank or grey, but routes still generate | Check, in order: the key is missing or empty in `android\local.properties`, or the app was not rebuilt after adding it; the Maps SDK for Android is not enabled in the key's Google Cloud project; the key's API restrictions do not allow the Maps SDK for Android; its Android-app restriction does not list package `com.example.geolock_hub_app` with the SHA-1 of the certificate you build with (debug builds are signed with your own debug keystore, so the SHA-1 differs per laptop; `.\gradlew.bat signingReport` in `android` shows it); billing is not enabled for that Google Cloud project. Ask the owner to change the key's settings; do not publish the key. |
+
+<a name="wireless-debugging"></a>
+
+## Wireless Debugging (optional, not tested)
+
+USB debugging is the tested setup. On Android 11 or later, `adb reverse` also
+works over adb's wireless connection; this has not been tested with this
+project. Phone and laptop must be on the same network.
+
+1. On the phone: Developer options > **Wireless debugging** > **Pair device
+   with pairing code**.
+2. Then run:
+
+   ```powershell
+   $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+   $pairAddress  = '192.168.1.23:37011'   # replace: IP and port shown under "Pair device with pairing code"
+   $debugAddress = '192.168.1.23:41235'   # replace: IP and port shown on the Wireless debugging screen
+   & $adb pair $pairAddress                # enter the 6-digit code shown on the phone
+   & $adb connect $debugAddress
+   & $adb -s $debugAddress reverse tcp:8787 tcp:8787
+   ```
+
+Repeat `adb connect` and `adb reverse` whenever Wireless debugging restarts;
+the debug port changes.
+
+<a name="several-laptops-and-phones"></a>
+
+## Several Laptops and Phones
+
+What the code supports:
+
+- **Each laptop is independent.** It has its own encrypted profile, request
+  journal, graph cache and its own planner and validator on `127.0.0.1`.
+  Nothing is shared between laptops except the database.
+- **Each phone talks to one laptop's planner**, through that laptop's
+  `adb reverse`. One laptop can serve several phones one after another.
+- **Each planner handles one request at a time.** Overlapping requests from two
+  phones get "Planning is busy" (HTTP 429).
+- **NGO isolation is in the database.** Every NGO signs in with its own
+  account. The planner checks the NGO's sign-in token, and the database decides
+  what each NGO may see and authorise. Start Route rechecks leases, time
+  windows, capacity and the vehicle's state in one transaction, so a stale or
+  conflicting proposal is rejected rather than dispatched.
+
+Limits:
+
+- **Shared logins.** All laptops use the same three database logins. Each login
+  allows at most **5** simultaneous connections in total. Connections are
+  opened per call and closed again, so a few laptops are fine, but many
+  simultaneous requests can hit that limit.
+- **No per-person logins.** The workers accept only these three login names;
+  they are fixed in the code. Giving each person a separate, revocable login
+  would need both a code change and new database roles. Changing a password
+  locks out everyone who uses it until they receive the new one.
+- **Not tested together.** Running several laptops at the same time against
+  the live project has not been tested. Use one NGO account per person and one
+  route generation at a time per NGO.
 
 <a name="synthetic-fixtures"></a>
 
