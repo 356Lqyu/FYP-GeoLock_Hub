@@ -114,46 +114,133 @@ backend/routing/
 
 ## Running the Backend
 
-Run these commands from the repository root in PowerShell. They assume the
-`.venv-stage8` Python environment and both KLSEL worker profiles are set up.
+Run every command in Windows PowerShell from the repository root. This is the
+short routing guide. The full beginner guide, including the Flutter app, the
+Android phone and troubleshooting, is
+[Running Planner and Validator on Another Windows Laptop](../../README.md#running-planner-and-validator-on-another-windows-laptop)
+in the root README.
 
-1. Run the offline setup check.
+**Credentials.** Every demonstration credential is in
+[`moderator-credentials.txt`](../../moderator-credentials.txt) in the repository
+root: the NEW KLSEL project reference, the publishable key (`sb_publishable_...`,
+needed by `Save-WorkerConfig.ps1` and the Flutter config), the passwords of the
+three worker logins (`geolock_graph_login`, `geolock_planner_login`,
+`geolock_validator_login`) and the NGO, Donor and Hub demonstration accounts.
+Type the passwords only into the hidden prompts; never put them or the key in
+commands or other files. Never use a `service_role` or `sb_secret_` key.
+
+### First-time setup (once per laptop)
+
+1. Install the prerequisites: Windows 10 or 11 (64-bit), Python 3.12 64-bit with
+   the `py` launcher, the PostgreSQL **17.11** command-line tools in the default
+   folder `C:\Program Files\PostgreSQL\17` (the workers load exactly libpq
+   17.11 from there and refuse any other version), Git, and, for the phone, the
+   Flutter SDK with the Android SDK Platform-Tools (`adb`).
+2. Clone the repository and install the pinned packages. The environment must
+   be called `.venv-stage8` and sit in the repository root.
+
+   ```powershell
+   git clone https://github.com/356Lqyu/FYP-GeoLock_Hub.git
+   Set-Location .\FYP-GeoLock_Hub
+   py -3.12 -m venv .venv-stage8
+   & .\.venv-stage8\Scripts\python.exe -m pip install -r .\backend\routing\requirements.txt
+   ```
+
+3. Save the KLSEL worker profiles. Enter the Session pooler host
+   `aws-1-ap-northeast-1.pooler.supabase.com`, press **Enter** to use the
+   bundled CA certificate `backend\routing\certificates\prod-ca-2021.crt`, then
+   the three worker passwords and the publishable key, all from
+   `moderator-credentials.txt`. The profiles are saved,
+   encrypted for your Windows account, in `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL`.
+   The script makes no database connection and refuses to overwrite existing
+   files.
+
+   ```powershell
+   .\backend\routing\windows\Save-WorkerConfig.ps1 -Environment KLSEL
+   ```
+
+4. Run the offline preflight. It makes no database connection. Expect
+   `"status": "PASS"`.
 
    ```powershell
    .\backend\routing\windows\Test-LocalRoutingSetup.ps1 -Environment KLSEL
    ```
 
-2. Start the validator in a separate terminal.
+5. Run the read-only database checks. They connect with TLS `verify-full`,
+   write nothing and start no server. Each must end with `"status": "PASS"`.
 
    ```powershell
-   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -Activate -ApprovalRef 'APPROVED_REFERENCE'
+   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -CheckConnection
+   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -CheckConnection
    ```
 
-3. Start the planner in another terminal.
+6. Download the frozen road graph `19c44bd2-8871-4eca-bf6b-4262f1bf766d` into
+   the local cache. This is read-only, starts no server and can take several
+   minutes.
 
    ```powershell
-   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -Activate -ApprovalRef 'APPROVED_REFERENCE'
+   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -WarmGraph -ApprovalRef 'SETUP-<your-name>-<date>'
    ```
 
-4. Check both workers from a third terminal. Both should report `ACTIVE` and
-   the KLSEL project reference (`ppwmdsyoesvhgmqiaoxa`).
+### Every time you test the app
+
+7. Start the validator in its own PowerShell window. It asks for the
+   `geolock_validator_login` password.
 
    ```powershell
-   Invoke-RestMethod 'http://127.0.0.1:8788/health'
-   Invoke-RestMethod 'http://127.0.0.1:8787/health'
+   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -Activate -ApprovalRef 'DEMO-<your-name>-<date>'
    ```
+
+8. Start the planner in a second window. It asks for the
+   `geolock_planner_login` password, then the `geolock_graph_login` password.
+
+   ```powershell
+   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -Activate -ApprovalRef 'DEMO-<your-name>-<date>'
+   ```
+
+9. In a third window, check both workers. Each must show `status : ACTIVE`,
+   `project_ref : ppwmdsyoesvhgmqiaoxa` and `database_verified_at_start : True`.
+
+   ```powershell
+   Invoke-RestMethod http://127.0.0.1:8788/health
+   Invoke-RestMethod http://127.0.0.1:8787/health
+   ```
+
+10. Connect the Android phone by USB and forward the planner port. Create
+    `klsel-config.json` and run the debug app as described in
+    [root README steps 10 and 11](../../README.md#10-configure-and-install-the-app).
+
+    ```powershell
+    $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+    & $adb devices -l
+    $serial = 'REPLACE_WITH_SERIAL'
+    & $adb -s $serial reverse tcp:8787 tcp:8787
+    ```
+
+11. Sign in with the NGO demonstration account and press **Generate Route**.
+    This writes planning records only. Review the validated proposal. **Start
+    Route** authorises and dispatches a live route, so use it only deliberately.
+12. Stop each worker with **Ctrl+C** in its own window.
 
 <a name="what-each-switch-does"></a>
 
-Replace `APPROVED_REFERENCE` in each startup command with the actual approved
-reference. `-Environment` selects the project and profiles, `-Mode` chooses
-the worker, and `-Activate` enables it for routing requests.
+Rules:
 
-Set Flutter to use the KLSEL Supabase project and point
-`GEOLOCK_ROUTING_API_URL` at the planner address reachable from the device.
-The planner uses port 8787, while port 8788 is for the validator. For profile
-setup, device connection and troubleshooting, see the
-[root README, sections 3 and 4](../../README.md#4-routing-workers-planner-and-validator-windows).
+- Always pass `-Environment KLSEL`; the scripts default to the retired DEV
+  environment. Do not pass `-GraphId`; KLSEL accepts only its own frozen graph.
+- `-ApprovalRef` is a free-text label of your choice. `-WarmGraph` and
+  `-Activate` refuse to run without one. It is not a password and grants
+  nothing; access is controlled by the database logins.
+- Both workers listen only on `127.0.0.1`: the planner on port 8787 and the
+  validator on port 8788. The phone reaches the planner through `adb reverse`;
+  only the planner calls the validator. Never start a second worker on an
+  occupied port.
+- Leave `GEOLOCK_ROUTING_API_URL` as `http://127.0.0.1:8787` in
+  `klsel-config.json`. Debug builds accept only a loopback planner address.
+- `ACTIVE` means the service is enabled and its logins worked at start. It does
+  not mean that a particular route is feasible.
+
+<a name="synthetic-fixtures"></a>
 
 ## Testing
 
@@ -164,7 +251,8 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 & .\.venv-stage8\Scripts\python.exe -B -m unittest discover -s backend/routing/tests -t . -v
 ```
 
-The suite uses sample scenarios and simulated service responses to check road
+The suite uses synthetic sample scenarios (`tests/fixtures/`) and simulated
+service responses to check road
 distances and times, planning constraints, independent validation, and worker
 behaviour. It runs without a live Supabase connection.
 

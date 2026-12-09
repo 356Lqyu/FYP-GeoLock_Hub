@@ -66,7 +66,8 @@ Run these steps in order. They need the project owner (`postgres`) role.
    ALTER ROLE geolock_validator_login PASSWORD '<secret>';
    ALTER ROLE geolock_resolution_operator_login PASSWORD '<secret>';
    ```
-   Never store these passwords in Git.
+   For a new project, choose your own passwords and keep them out of Git. (For the existing
+   NEW KLSEL demonstration project, the moderator gets them from `moderator-credentials.txt`.)
 3. **Import the road network and freeze the routing graph.** Follow
    [`supabase/road_network/README.md`](supabase/road_network/README.md):
    ```powershell
@@ -101,7 +102,7 @@ Requirements:
   `google.maps.apiKey=...`. Never commit this file.
 
 1. Create the app configuration, once. Copy `klsel-config.example.json` to `klsel-config.json`
-   in `frontend/geolock_hub_app/`. Then fill in the NEW KLSEL **publishable** key.
+   in `frontend/geolock_hub_app/`. Then fill in the NEW KLSEL **publishable** key from `moderator-credentials.txt`.
    - `klsel-config.json` is git-ignored.
    - Never use a secret or service-role key.
    - `GEOLOCK_ROUTING_API_URL` stays `http://127.0.0.1:8787`.
@@ -159,27 +160,29 @@ Flutter reads the active rule from the routing overview. If v4 has been used
 and activation needs to be reversed, publish a new active policy using v3
 settings and keep support for both rules so v4 snapshots remain readable.
 
-**Setup, once per laptop:**
+**Setup, once per laptop** (passwords and publishable key: `moderator-credentials.txt`; details in the laptop guide below):
 ```powershell
 Set-Location 'C:\path\to\FYP-GeoLock_Hub'   # replace with the folder that contains this README
 py -3.12 -m venv .venv-stage8            # skip if it already exists
 & .\.venv-stage8\Scripts\python.exe -m pip install -r .\backend\routing\requirements.txt
 .\backend\routing\windows\Save-WorkerConfig.ps1 -Environment KLSEL
 .\backend\routing\windows\Test-LocalRoutingSetup.ps1 -Environment KLSEL
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -CheckConnection   # read-only
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -CheckConnection     # read-only
+.\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -WarmGraph -ApprovalRef '<approved reference>'   # graph cache, starts no server
 ```
 - `Save-WorkerConfig.ps1` writes profiles and a password-free `pg_service.conf` to
   `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL`, which is outside Git. It refuses to overwrite an
   existing profile.
 - The native connection requires libpq 17.11 at `C:\Program Files\PostgreSQL\17\bin\libpq.dll`.
 
-**Start (each command in its own terminal; keep both open):**
+**Start, every time (each command in its own terminal; keep both open):**
 ```powershell
 # Terminal 1 – validator
 .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode validator -Activate -ApprovalRef '<approved reference>'
-# Terminal 2 – planner. First time on a machine only: build the graph cache (read-only, starts no server):
-#   .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -WarmGraph -ApprovalRef '<approved reference>'
+# Terminal 2 – planner
 .\backend\routing\windows\Start-Worker.ps1 -Environment KLSEL -Mode planner -Activate -ApprovalRef '<approved reference>'
-# Terminal 3 – health: both must report ACTIVE and project_ref ppwmdsyoesvhgmqiaoxa
+# Terminal 3 – health: both must report ACTIVE, project_ref ppwmdsyoesvhgmqiaoxa and database_verified_at_start True
 Invoke-RestMethod http://127.0.0.1:8788/health
 Invoke-RestMethod http://127.0.0.1:8787/health
 ```
@@ -209,6 +212,9 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 >   - the routing, contract and Flutter test suites;
 >   - the bundled CA certificate;
 >   - live **read-only** `-CheckConnection` checks for all three database logins (TLS 1.3, `verify-full`).
+> - **Re-checked on Windows on 9 Dec 2026, after the repository cleanup:** PowerShell syntax,
+>   the KLSEL offline preflight, 401 routing tests, 73 contract tests, Flutter (922 passed,
+>   4 skipped), and the E2 and E4 published-result checks.
 > - **Not yet tested end to end:**
 >   - a fresh laptop following this guide from scratch;
 >   - starting both workers with `-Activate`;
@@ -222,7 +228,7 @@ student or the FYP moderator. It sets up the route **planner** (port 8787) and t
 the GeoLock Hub app can generate a route.
 
 You do **not** need access to the Supabase Dashboard. Everything you need comes from this
-README plus a small credential package from the project owner (step 1).
+README plus [`moderator-credentials.txt`](moderator-credentials.txt) in the repository root (step 1).
 
 **How the pieces connect**
 ```text
@@ -237,16 +243,16 @@ Supabase project NEW KLSEL (ppwmdsyoesvhgmqiaoxa)
 Both workers listen only on `127.0.0.1` (your own laptop). The phone reaches the planner only
 through `adb reverse`. The validator is called by the planner, never by the phone.
 
-### 1. What you need from the project owner
+### 1. Credentials and keys you need
 
 | Item | Secret? | Notes |
 | --- | --- | --- |
-| Password of `geolock_graph_login` | **Secret** | Planner, reads the frozen road graph. Typed in hidden prompts, never saved in Git. |
-| Password of `geolock_planner_login` | **Secret** | Planner, routing snapshots and candidates. |
-| Password of `geolock_validator_login` | **Secret** | Validator, rechecks the planner's proposal. |
-| NEW KLSEL publishable key `sb_publishable_…` | Not secret (it is built into the app), but get it from the owner | Used by the app config and by the planner to check NGO sign-ins. **Never** accept a `service_role` or `sb_secret_` key. |
+| Password of `geolock_graph_login` | **Secret** | In `moderator-credentials.txt`. Planner, reads the frozen road graph. Type it only into the hidden prompts. |
+| Password of `geolock_planner_login` | **Secret** | In `moderator-credentials.txt`. Planner, routing snapshots and candidates. |
+| Password of `geolock_validator_login` | **Secret** | In `moderator-credentials.txt`. Validator, rechecks the planner's proposal. |
+| NEW KLSEL publishable key `sb_publishable_…` | Not secret (it is built into the app) | In `moderator-credentials.txt`, with the project reference. Used by the app config and by the planner to check NGO sign-ins. **Never** accept a `service_role` or `sb_secret_` key. |
 | Supabase CA certificate | Not secret (public CA certificate) | **Already in the repository** at `backend/routing/certificates/prod-ca-2021.crt` (step 4). Nothing to send. |
-| An NGO test account (email + password) | **Secret** | One account per person. See step 13 for what the account needs. |
+| NGO, Donor and Hub demonstration accounts (email + password) | **Secret** | In `moderator-credentials.txt`. Step 13 lists what the NGO account needs. |
 | The repository | No | Clone URL, or a ZIP of the project. |
 | Google Maps Android key (`google.maps.apiKey`) | Restricted key, do not publish | Optional. Only the map tiles need it; route generation works without it. |
 
@@ -260,9 +266,9 @@ These values are already fixed in the code and need nothing from you:
 | Frozen road graph `19c44bd2-8871-4eca-bf6b-4262f1bf766d` | `Save-WorkerConfig.ps1` and `Start-Worker.ps1` (KLSEL) |
 | Ports 8787 (planner) and 8788 (validator) | The worker code |
 
-**Keep private, never commit or screenshot:** the three database passwords, NGO account
-passwords, any `service_role` or `sb_secret_` key, and everything in
-`%LOCALAPPDATA%\GeoLockHubRoutingKLSEL`. That folder holds profiles encrypted for your Windows
+**Keep private:** don't copy the passwords from `moderator-credentials.txt` into commands, other
+files, screenshots or chats; never use a `service_role` or `sb_secret_` key; and never share
+anything in `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL`. That folder holds profiles encrypted for your Windows
 account only; never copy it to another computer. Each laptop runs its own setup.
 
 ### 2. Install the software
@@ -361,7 +367,7 @@ The script asks, in this order:
 | `Password set with password geolock_graph_login` | Graph password (hidden) |
 | `Password set with password geolock_planner_login` | Planner password (hidden) |
 | `Password set with password geolock_validator_login` | Validator password (hidden) |
-| The publishable-key prompt | The `sb_publishable_…` key (hidden). Any other format is rejected. |
+| The publishable-key prompt | The `sb_publishable_…` key from `moderator-credentials.txt` (hidden). Any other format is rejected. |
 
 What it writes, all outside Git in `%LOCALAPPDATA%\GeoLockHubRoutingKLSEL\`:
 - `planner.clixml` and `validator.clixml`: Windows DPAPI-encrypted, readable only by your Windows account on this PC;
@@ -457,7 +463,7 @@ cd .\frontend\geolock_hub_app
 Copy-Item klsel-config.example.json klsel-config.json      # git-ignored
 notepad klsel-config.json
 ```
-- Replace `sb_publishable_REPLACE_WITH_NEW_PROJECT_PUBLISHABLE_KEY` with the publishable key.
+- Replace `sb_publishable_REPLACE_WITH_NEW_PROJECT_PUBLISHABLE_KEY` with the publishable key from `moderator-credentials.txt`.
 - Leave `GEOLOCK_ROUTING_API_URL` as `http://127.0.0.1:8787`. The debug app only accepts a
   loopback planner address (`127.0.0.1`, `localhost`, `10.0.2.2`). A release build requires
   HTTPS, so use a **debug** build.
@@ -501,7 +507,7 @@ needs forwarding.
 
 ### 12. Check the connection from the phone
 
-In the app, sign in with your NGO account. Open the routes page, then **Route support** >
+In the app, sign in with the NGO demonstration account from `moderator-credentials.txt`. Open the routes page, then **Route support** >
 **Check connection**. It must report that the planner is running for project
 `ppwmdsyoesvhgmqiaoxa`. The app refuses a planner that reports a different project.
 
