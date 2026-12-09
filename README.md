@@ -132,8 +132,8 @@ $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
 ```
 
 **Credentials: `moderator-credentials.txt`.** The project owner supplies this file privately,
-alongside this guide. Never commit it, paste its values into commands or chats, or copy them into
-other files. The steps below say when each value is needed:
+alongside this guide. Never commit it or share its values in chats or screenshots, and never type
+them into a command line. The table says where and when each value is entered:
 
 | Value from `moderator-credentials.txt` | Where you enter it | Step |
 | --- | --- | --- |
@@ -146,7 +146,10 @@ other files. The steps below say when each value is needed:
 | NGO demonstration email and password | Sign-in screen of the app (route planning) | 12 |
 | Donor and Hub demonstration accounts | Sign-in screen of the app, to try the donor and hub features | 12 |
 
-The database passwords are typed only into the PowerShell prompts, never into the app. The
+The three database passwords are typed only into hidden PowerShell prompts; they are never saved
+in a configuration file or entered into the app. The publishable key is entered at the hidden
+prompt of `Save-WorkerConfig.ps1` (which stores it in the encrypted worker profile) and saved in
+`klsel-config.json`; the Google Maps key is saved only in `local.properties`. The
 Supabase CA certificate is not in the credentials file: it is bundled in the repository
 (`backend\routing\certificates\prod-ca-2021.crt`), so press **Enter** at its prompt.
 
@@ -165,7 +168,8 @@ Supabase CA certificate is not in the credentials file: it is bundled in the rep
 cd $HOME\Downloads
 git clone https://github.com/356Lqyu/FYP-GeoLock_Hub.git FYP-GeoLock_Hub
 ```
-- If the project owner names a branch, add `-b <branch-name>` after `git clone`.
+- Until `main-test` is merged into `main`, clone the latest version with
+  `git clone -b main-test https://github.com/356Lqyu/FYP-GeoLock_Hub.git FYP-GeoLock_Hub` instead.
 - Without Git: download the ZIP from GitHub, extract it into `Downloads`, and rename the extracted
   folder (for example `FYP-GeoLock_Hub-main`) to `FYP-GeoLock_Hub`.
 
@@ -465,7 +469,7 @@ settings) are in the [routing troubleshooting guide](backend/routing/README.md#t
 
 | Document | Contents |
 | --- | --- |
-| [`backend/routing/README.md`](backend/routing/README.md) | How routing works, a short startup guide, CA certificate check, detailed troubleshooting, several laptops |
+| [`backend/routing/README.md`](backend/routing/README.md) | How routing works, the algorithms, a quick restart for an existing setup, environment rules, CA certificate check, detailed troubleshooting, wireless debugging, several laptops, offline tests |
 | [`supabase/README.md`](supabase/README.md) | Optional: building an independent database, migrations, pickup-hour policy rollout, setup-SQL verification |
 | [`supabase/road_network/README.md`](supabase/road_network/README.md) | Building, importing and freezing the road network |
 | [`ai hub ranking/README.md`](ai%20hub%20ranking/README.md), [`ai hub ranking/api/README.md`](ai%20hub%20ranking/api/README.md) | Model training and evaluation; the ranking API and running it locally |
